@@ -233,10 +233,15 @@
 
 .own-message {
   background: linear-gradient(135deg, #ffc971 0%, #ff785d9a 100%);
-  color: white;
+  color: #1f2937;
   margin-left: auto;
   text-align: right;
   box-shadow: 0 2px 12px rgba(253, 188, 9, 0.3);
+}
+
+.own-message .message-header,
+.own-message .delete-message-button {
+  opacity: 1;
 }
 
 .other-message {

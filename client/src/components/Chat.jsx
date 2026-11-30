@@ -14,7 +14,18 @@ import {
 import './Chat.css';
 
 const sortMessagesByTimestamp = (messages) => (
-  [...messages].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))
+  [...messages].sort((a, b) => {
+    const timestampDifference = Date.parse(a.timestamp) - Date.parse(b.timestamp);
+    if (Number.isFinite(timestampDifference) && timestampDifference !== 0) {
+      return timestampDifference;
+    }
+
+    if (typeof a.id === 'number' && typeof b.id === 'number') {
+      return a.id - b.id;
+    }
+
+    return 0;
+  })
 );
 
 const allowedParentOrigins = parseAllowedParentOrigins(
