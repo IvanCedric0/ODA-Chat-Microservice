@@ -15,6 +15,7 @@ import { socketAuthMiddleware } from "./sockets/socket.auth.js";
 import { emitMessageDeleted, evictUserFromTopic, registerChathandlers, type ChatServer } from "./sockets/socket.handler.js";
 import { topicService } from "./services/topic.service.js";
 import { messageService } from "./services/message.service.js";
+import { startIdentityEventsConsumer } from "./events/identity-events.consumer.js";
 
 function toCorsOriginList(origins: readonly string[]): (string | RegExp)[] {
     return origins.map((origin) => {
@@ -108,6 +109,13 @@ export async function buildServer(options: { logger?: boolean } = {}) {
     io.use(socketAuthMiddleware);
     registerChathandlers(io);
 
+    let identityConsumer : {close: () => Promise<void>} | null = null
+    try {
+        identityConsumer =  await startIdentityEventsConsumer(io, fastify.log);
+    } catch(err) {
+       fastify.log.warn(err, "RabbitMQ unavailable; identity events consumer disabled") 
+    }
+
     topicService.onParticipantRemoved = (topicId, userId) =>
         evictUserFromTopic(io, topicId, userId);
     messageService.onMessageDeleted = (topicId, messageId) =>
@@ -116,6 +124,7 @@ export async function buildServer(options: { logger?: boolean } = {}) {
     fastify.addHook("onClose", async () => {
         topicService.onParticipantRemoved = undefined;
         messageService.onMessageDeleted = undefined;
+        await identityConsumer?.close()
         await io.close();
     });
 

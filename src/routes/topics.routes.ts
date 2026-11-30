@@ -29,7 +29,7 @@ export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
 
     const createTopicOpts: RouteShorthandOptions = {
         schema: {
-            description: 'Cree un salon prive',
+            description: 'Crée un salon privé',
             tags: ['Topics'],
             security: [
                 {serviceApiKey: []}

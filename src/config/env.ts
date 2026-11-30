@@ -44,5 +44,6 @@ export const env = {
     allowedOrigins: rawOrigins.split(',').map((origin) => origin.trim()).filter(Boolean),
     jwtJwksUrl,
     jwtIssuer: getEnv('JWT_ISSUER', 'http://localhost/api/identity'),
-    jwtAudience: getEnv('JWT_AUDIENCE', 'odc-campus')
+    jwtAudience: getEnv('JWT_AUDIENCE', 'odc-campus'),
+    rabbitmqUrl: getOptionalEnv('RABBITMQ_URL')
 } as const

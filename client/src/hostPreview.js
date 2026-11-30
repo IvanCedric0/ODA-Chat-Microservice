@@ -128,7 +128,7 @@ form.addEventListener('submit', (event) => {
   }
 
   try {
-    onlineUsers = readOnlineUsers();
+    onlineUsers = rleadOnineUsers();
   } catch (error) {
     setStatus(error.message);
     return;
