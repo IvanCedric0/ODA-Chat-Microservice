@@ -4,13 +4,45 @@ import { timingSafeEqual } from "node:crypto";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { AuthenticatedUser } from "../../shared/contracts.js";
 
-const jwks = env.jwtJwksUrl ? 
-    createRemoteJWKSet(new URL(env.jwtJwksUrl), {
-        cacheMaxAge: 10 * 60_000,
-        cooldownDuration: 30_000
-    }) :
-    null
+export interface AuthVerifierConfig {
+    nodeEnv: string;
+    jwtJwksUrl?: string | undefined;
+    jwtIssuer: string;
+    jwtAudience: string;
+    jwtSecret?: string | undefined;
+    jwksCooldownMs?: number | undefined;
+}
 
+function buildRemoteJwks(jwksUrl?: string, cooldownDuration = 30_000) {
+    return jwksUrl
+        ? createRemoteJWKSet(new URL(jwksUrl), {
+            cacheMaxAge: 10 * 60_000,
+            cooldownDuration,
+        })
+        : null;
+}
+
+let activeConfig: AuthVerifierConfig = {
+    nodeEnv: env.nodeEnv,
+    jwtJwksUrl: env.jwtJwksUrl,
+    jwtIssuer: env.jwtIssuer,
+    jwtAudience: env.jwtAudience,
+    jwtSecret: env.jwtSecret,
+};
+
+let jwks = buildRemoteJwks(activeConfig.jwtJwksUrl, activeConfig.jwksCooldownMs);
+
+export function configureAuthForTesting(overrides?: Partial<AuthVerifierConfig>): void {
+    activeConfig = {
+        nodeEnv: overrides?.nodeEnv ?? env.nodeEnv,
+        jwtJwksUrl: overrides && 'jwtJwksUrl' in overrides ? overrides.jwtJwksUrl : env.jwtJwksUrl,
+        jwtIssuer: overrides?.jwtIssuer ?? env.jwtIssuer,
+        jwtAudience: overrides?.jwtAudience ?? env.jwtAudience,
+        jwtSecret: overrides && 'jwtSecret' in overrides ? overrides.jwtSecret : env.jwtSecret,
+        jwksCooldownMs: overrides?.jwksCooldownMs,
+    };
+    jwks = buildRemoteJwks(activeConfig.jwtJwksUrl, activeConfig.jwksCooldownMs);
+}
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -18,17 +50,19 @@ export function isUuid(value: unknown): value is string {
       return typeof value === 'string' && UUID_REGEX.test(value);
 }
 
-
-
-async function verifyWithJwks(token: string) {
-    const {payload} = await jwtVerify(token, jwks!, {
-        issuer: env.jwtIssuer,
-        audience: env.jwtAudience,
+async function verifyWithJwks(
+    token: string,
+    remoteJwks: ReturnType<typeof createRemoteJWKSet>,
+    config: AuthVerifierConfig,
+) {
+    const { payload } = await jwtVerify(token, remoteJwks, {
+        issuer: config.jwtIssuer,
+        audience: config.jwtAudience,
         algorithms: ['RS256'],
-        typ: 'at+jwt'
-    })
+        typ: 'at+jwt',
+    });
 
-    return payload
+    return payload;
 }
 
 function extractIdentityUser(payload: Record<string, unknown>): AuthenticatedUser {
@@ -61,18 +95,46 @@ function extractIdentityUser(payload: Record<string, unknown>): AuthenticatedUse
 }
                                                           
 
+export function createJwtVerifier(config: AuthVerifierConfig) {
+    const remoteJwks = buildRemoteJwks(config.jwtJwksUrl, config.jwksCooldownMs);
+
+    return async function verify(token: string): Promise<AuthenticatedUser | null> {
+        try {
+            if (remoteJwks) {
+                const payload = await verifyWithJwks(token, remoteJwks, config);
+                return extractIdentityUser(payload);
+            }
+
+            if (config.nodeEnv === 'production' || !config.jwtSecret) {
+                return null;
+            }
+
+            const payload = jwt.verify(token, config.jwtSecret);
+            if (typeof payload === 'object' && payload !== null) {
+                return extractIdentityUser(payload);
+            }
+            return null;
+        } catch (err: unknown) {
+            if (err instanceof Error && err.message === 'FORBIDDEN_VISITOR') {
+                throw err;
+            }
+            return null;
+        }
+    };
+}
+
 export async function verifyJwtToken(token: string): Promise<AuthenticatedUser | null> {
     try {
         if (jwks) {
-            const payload = await verifyWithJwks(token)
+            const payload = await verifyWithJwks(token, jwks, activeConfig)
             return extractIdentityUser(payload)
         }
 
-        if (env.nodeEnv === 'production' || !env.jwtSecret) {
+        if (activeConfig.nodeEnv === 'production' || !activeConfig.jwtSecret) {
             return null
         }
 
-        const payload = jwt.verify(token, env.jwtSecret)
+        const payload = jwt.verify(token, activeConfig.jwtSecret)
         if (typeof payload === 'object' && payload !== null){
             return extractIdentityUser(payload)
         }

@@ -25,12 +25,14 @@ function toCorsOriginList(origins: readonly string[]): (string | RegExp)[] {
     });
 }
 
-export async function buildServer(options: { logger?: boolean } = {}) {
+export async function buildServer(options: { logger?: boolean; basePath?: string } = {}) {
     const fastify = Fastify({
         logger: options.logger ?? true,
     });
 
-    const base = env.basePath;
+    const rawBase = options.basePath ?? env.basePath;
+    const trimmedBase = rawBase.trim().replace(/\/+$/, "");
+    const base = !trimmedBase || trimmedBase === "/" ? "" : (trimmedBase.startsWith("/") ? trimmedBase : `/${trimmedBase}`);
     const corsOrigins = toCorsOriginList(env.allowedOrigins);
     const frameAncestors = ["'self'", ...env.allowedOrigins].join(" ");
     const __dirname = path.dirname(fileURLToPath(import.meta.url));
