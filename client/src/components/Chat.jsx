@@ -13,6 +13,10 @@ import {
 } from '../lib/chatAuth';
 import './Chat.css';
 
+const sortMessagesByTimestamp = (messages) => (
+  [...messages].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))
+);
+
 const allowedParentOrigins = parseAllowedParentOrigins(
   import.meta.env.VITE_CHAT_PARENT_ORIGINS || '',
 );
@@ -64,6 +68,9 @@ const Chat = () => {
   );
 
   const messageListRef = useRef(null);
+  const deleteConfirmationCancelRef = useRef(null);
+  const deleteConfirmationConfirmRef = useRef(null);
+  const deleteConfirmationReturnFocusRef = useRef(null);
   const chatBodyRef = useRef(null);
   const sidebarResizeRef = useRef(null);
   const socketRef = useRef(null);
@@ -79,12 +86,13 @@ const Chat = () => {
   const scrollRestoreRef = useRef(null);
   const previousPresenceRef = useRef(null);
   const systemMessageSequenceRef = useRef(0);
+  const isDeleteConfirmationOpen = deleteConfirmationId !== null;
 
   const createSystemMessage = useCallback((text) => {
     const timestamp = new Date().toISOString();
     systemMessageSequenceRef.current += 1;
     return {
-      id: (Date.now() * 1000) + systemMessageSequenceRef.current,
+      id: `system-${systemMessageSequenceRef.current}`,
       topicId: initialTopicId,
       senderId: null,
       content: text,
@@ -96,6 +104,23 @@ const Chat = () => {
       isSystem: true,
     };
   }, [initialTopicId]);
+
+  useEffect(() => {
+    if (isDeleteConfirmationOpen) {
+      deleteConfirmationCancelRef.current?.focus();
+      return;
+    }
+
+    const returnFocusTarget = deleteConfirmationReturnFocusRef.current;
+    if (!returnFocusTarget) return;
+
+    deleteConfirmationReturnFocusRef.current = null;
+    if (returnFocusTarget.isConnected && !returnFocusTarget.matches(':disabled')) {
+      returnFocusTarget.focus();
+    } else {
+      messageListRef.current?.focus();
+    }
+  }, [isDeleteConfirmationOpen]);
 
   useEffect(() => {
     const chatBody = chatBodyRef.current;
@@ -207,9 +232,7 @@ const Chat = () => {
           });
 
           if (systemMessages.length > 0) {
-            setMessages((previous) => (
-              [...previous, ...systemMessages].sort((a, b) => a.id - b.id)
-            ));
+            setMessages((previous) => sortMessagesByTimestamp([...previous, ...systemMessages]));
           }
         }
         previousPresenceRef.current = users;
@@ -267,7 +290,7 @@ const Chat = () => {
         setMessages((previous) => {
           const unique = new Map(previous.map((message) => [message.id, message]));
           page.forEach((message) => unique.set(message.id, message));
-          return Array.from(unique.values()).sort((a, b) => a.id - b.id);
+          return sortMessagesByTimestamp(Array.from(unique.values()));
         });
       } catch (loadError) {
         if (isMounted) {
@@ -310,7 +333,7 @@ const Chat = () => {
       setMessages((previous) => {
         const unique = new Map(previous.map((message) => [message.id, message]));
         joinedMessages.forEach((message) => unique.set(message.id, message));
-        return Array.from(unique.values()).sort((a, b) => a.id - b.id);
+        return sortMessagesByTimestamp(Array.from(unique.values()));
       });
       setConnectionState('connected');
       setConnectionError('');
@@ -355,7 +378,7 @@ const Chat = () => {
       if (!isMounted) return;
       setMessages((previous) => {
         if (previous.some((item) => item.id === message.id)) return previous;
-        return [...previous, mapMessageDTO(message)];
+        return sortMessagesByTimestamp([...previous, mapMessageDTO(message)]);
           });
     });
     socket.on('message_deleted', ({ topicId: deletedTopicId, messageId }) => {
@@ -454,7 +477,28 @@ const Chat = () => {
       return;
     }
     if (pendingDeleteTimeoutsRef.current.has(messageId)) return;
+    deleteConfirmationReturnFocusRef.current = document.activeElement;
     setDeleteConfirmationId(messageId);
+  };
+
+  const handleDeleteConfirmationKeyDown = (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setDeleteConfirmationId(null);
+      return;
+    }
+
+    if (event.key !== 'Tab') return;
+
+    const firstButton = deleteConfirmationCancelRef.current;
+    const lastButton = deleteConfirmationConfirmRef.current;
+    if (event.shiftKey && document.activeElement === firstButton) {
+      event.preventDefault();
+      lastButton?.focus();
+    } else if (!event.shiftKey && document.activeElement === lastButton) {
+      event.preventDefault();
+      firstButton?.focus();
+    }
   };
 
   const confirmDeleteMessage = () => {
@@ -582,88 +626,91 @@ const Chat = () => {
 
   return (
     <div className="chat-container">
-      <div className="chat-header">
-        <div className="chat-topic-heading">
-          <h2>{topicInfo?.title || 'Nom du salon non communiqué'}</h2>
-          <p>Salon #{initialTopicId}</p>
-        </div>
-        <div className="connection-status">
-          <span
-            className={`status status-${connectionState}`}
-            role="status"
-            aria-live="polite"
-          >
-            {connectionLabel}
-          </span>
-          {connectionState === 'disconnected' && (
-            <button type="button" onClick={handleReconnect} className="retry-button">
-              Réessayer
+      <div className="chat-content" inert={isDeleteConfirmationOpen}>
+        <div className="chat-header">
+          <div className="chat-topic-heading">
+            <h2>{topicInfo?.title || 'Nom du salon non communiqué'}</h2>
+            <p>Salon #{initialTopicId}</p>
+          </div>
+          <div className="connection-status">
+            <span
+              className={`status status-${connectionState}`}
+              role="status"
+              aria-live="polite"
+            >
+              {connectionLabel}
+            </span>
+            {connectionState === 'disconnected' && (
+              <button type="button" onClick={handleReconnect} className="retry-button">
+                Réessayer
+              </button>
+            )}
+            <button type="button" onClick={handleLeave} className="leave-button">
+              Quitter
             </button>
-          )}
-          <button type="button" onClick={handleLeave} className="leave-button">
-            Quitter
-          </button>
+          </div>
         </div>
-      </div>
 
-      {connectionError && <p className="chat-notice" role="alert">{connectionError}</p>}
-      {error && (
-        <p className="chat-notice" role="alert">
-          {error}
-          <button type="button" onClick={() => retryHistoryRef.current?.()}>
-            Réessayer l’historique
-          </button>
-        </p>
-      )}
-      {deleteError && <p className="chat-notice" role="alert">{deleteError}</p>}
+        {connectionError && <p className="chat-notice" role="alert">{connectionError}</p>}
+        {error && (
+          <p className="chat-notice" role="alert">
+            {error}
+            <button type="button" onClick={() => retryHistoryRef.current?.()}>
+              Réessayer l’historique
+            </button>
+          </p>
+        )}
+        {deleteError && <p className="chat-notice" role="alert">{deleteError}</p>}
 
-      <div className="chat-body" ref={chatBodyRef}>
-        <div className="messages-section">
-          <MessageList 
-            messages={messages} 
-            currentUser={currentUser?.id}
-            users={onlineUsers}
-            onDeleteMessage={handleDeleteMessage}
-            pendingDeleteIds={pendingDeleteIds}
-            listRef={messageListRef}
-            onScroll={handleMessageListScroll}
-            hasMoreHistory={hasMoreHistory}
-            isLoadingOlder={isLoadingOlder}
-            historyError={historyError}
-            onLoadOlder={handleLoadOlder}
+        <div className="chat-body" ref={chatBodyRef}>
+          <div className="messages-section">
+            <MessageList
+              messages={messages}
+              currentUser={currentUser?.id}
+              users={onlineUsers}
+              onDeleteMessage={handleDeleteMessage}
+              pendingDeleteIds={pendingDeleteIds}
+              listRef={messageListRef}
+              onScroll={handleMessageListScroll}
+              hasMoreHistory={hasMoreHistory}
+              isLoadingOlder={isLoadingOlder}
+              historyError={historyError}
+              onLoadOlder={handleLoadOlder}
+            />
+          </div>
+
+          <div
+            className="sidebar-resize-handle"
+            role="separator"
+            aria-label="Redimensionner la liste des utilisateurs en ligne"
+            aria-orientation="vertical"
+            aria-valuemin={180}
+            aria-valuemax={sidebarWidthLimit}
+            aria-valuenow={onlineUsersWidth}
+            tabIndex={0}
+            onPointerDown={handleSidebarResizeStart}
+            onPointerMove={handleSidebarResize}
+            onPointerUp={handleSidebarResizeEnd}
+            onPointerCancel={handleSidebarResizeEnd}
+            onKeyDown={handleSidebarResizeKeyDown}
           />
+
+          <div
+            className="users-section"
+            style={{ '--users-section-width': `${onlineUsersWidth}px` }}
+          >
+
+            <UserList users={onlineUsers} presenceAvailable={hasPresenceData} />
+          </div>
         </div>
 
-        <div
-          className="sidebar-resize-handle"
-          role="separator"
-          aria-label="Redimensionner la liste des utilisateurs en ligne"
-          aria-orientation="vertical"
-          aria-valuemin={180}
-          aria-valuemax={sidebarWidthLimit}
-          aria-valuenow={onlineUsersWidth}
-          tabIndex={0}
-          onPointerDown={handleSidebarResizeStart}
-          onPointerMove={handleSidebarResize}
-          onPointerUp={handleSidebarResizeEnd}
-          onPointerCancel={handleSidebarResizeEnd}
-          onKeyDown={handleSidebarResizeKeyDown}
+        <MessageInput
+          onSendMessage={handleSendMessage}
+          disabled={!isConnected}
         />
-
-        <div
-          className="users-section"
-          style={{ '--users-section-width': `${onlineUsersWidth}px` }}
-        >
-          <UserList users={onlineUsers} presenceAvailable={hasPresenceData} />
-        </div>
       </div>
 
-      <MessageInput 
-        onSendMessage={handleSendMessage}
-        disabled={!isConnected}
-      />
-
-      {deleteConfirmationId !== null && (
+      {isDeleteConfirmationOpen && (
         <div className="delete-confirmation-overlay" role="presentation">
           <div
             className="delete-confirmation-dialog"
@@ -671,6 +718,7 @@ const Chat = () => {
             aria-modal="true"
             aria-labelledby="delete-confirmation-title"
             aria-describedby="delete-confirmation-description"
+            onKeyDown={handleDeleteConfirmationKeyDown}
           >
             <h3 id="delete-confirmation-title">Supprimer le message ?</h3>
             <p id="delete-confirmation-description">
@@ -680,6 +728,7 @@ const Chat = () => {
               <button
                 type="button"
                 className="delete-confirmation-cancel"
+                ref={deleteConfirmationCancelRef}
                 onClick={() => setDeleteConfirmationId(null)}
               >
                 Annuler
@@ -687,6 +736,7 @@ const Chat = () => {
               <button
                 type="button"
                 className="delete-confirmation-confirm"
+                ref={deleteConfirmationConfirmRef}
                 onClick={confirmDeleteMessage}
               >
                 Supprimer
