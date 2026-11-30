@@ -13,6 +13,21 @@ import {
 } from '../lib/chatAuth';
 import './Chat.css';
 
+const sortMessagesByTimestamp = (messages) => (
+  [...messages].sort((a, b) => {
+    const timestampDifference = Date.parse(a.timestamp) - Date.parse(b.timestamp);
+    if (Number.isFinite(timestampDifference) && timestampDifference !== 0) {
+      return timestampDifference;
+    }
+
+    if (typeof a.id === 'number' && typeof b.id === 'number') {
+      return a.id - b.id;
+    }
+
+    return 0;
+  })
+);
+
 const allowedParentOrigins = parseAllowedParentOrigins(
   import.meta.env.VITE_CHAT_PARENT_ORIGINS || '',
 );
@@ -40,6 +55,9 @@ const Chat = () => {
   const authPayload = authToken ? decodePayload(authToken) : {};
   const authUserId = Number(authPayload.sub ?? authPayload.userId);
 
+  const [topicInfo, setTopicInfo] = useState(null);
+  const [onlineUsersWidth, setOnlineUsersWidth] = useState(280);
+  const [sidebarWidthLimit, setSidebarWidthLimit] = useState(480);
   const [messages, setMessages] = useState([]);
   const [onlineUsers, setOnlineUsers] = useState([]);
   const [hasPresenceData, setHasPresenceData] = useState(false);
@@ -47,6 +65,7 @@ const Chat = () => {
   const [connectionError, setConnectionError] = useState('');
   const [deleteError, setDeleteError] = useState('');
   const [pendingDeleteIds, setPendingDeleteIds] = useState([]);
+  const [deleteConfirmationId, setDeleteConfirmationId] = useState(null);
   const [hasLeft, setHasLeft] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
@@ -60,6 +79,11 @@ const Chat = () => {
   );
 
   const messageListRef = useRef(null);
+  const deleteConfirmationCancelRef = useRef(null);
+  const deleteConfirmationConfirmRef = useRef(null);
+  const deleteConfirmationReturnFocusRef = useRef(null);
+  const chatBodyRef = useRef(null);
+  const sidebarResizeRef = useRef(null);
   const socketRef = useRef(null);
   const isJoiningRoomRef = useRef(false);
   const hostOriginRef = useRef(null);
@@ -71,6 +95,60 @@ const Chat = () => {
   const isLoadingOlderRef = useRef(false);
   const isNearBottomRef = useRef(true);
   const scrollRestoreRef = useRef(null);
+  const previousPresenceRef = useRef(null);
+  const systemMessageSequenceRef = useRef(0);
+  const isDeleteConfirmationOpen = deleteConfirmationId !== null;
+
+  const createSystemMessage = useCallback((text) => {
+    const timestamp = new Date().toISOString();
+    systemMessageSequenceRef.current += 1;
+    return {
+      id: `system-${systemMessageSequenceRef.current}`,
+      topicId: initialTopicId,
+      senderId: null,
+      content: text,
+      isDeleted: false,
+      createdAt: timestamp,
+      text,
+      userId: null,
+      timestamp,
+      isSystem: true,
+    };
+  }, [initialTopicId]);
+
+  useEffect(() => {
+    if (isDeleteConfirmationOpen) {
+      deleteConfirmationCancelRef.current?.focus();
+      return;
+    }
+
+    const returnFocusTarget = deleteConfirmationReturnFocusRef.current;
+    if (!returnFocusTarget) return;
+
+    deleteConfirmationReturnFocusRef.current = null;
+    if (returnFocusTarget.isConnected && !returnFocusTarget.matches(':disabled')) {
+      returnFocusTarget.focus();
+    } else {
+      messageListRef.current?.focus();
+    }
+  }, [isDeleteConfirmationOpen]);
+
+  useEffect(() => {
+    const chatBody = chatBodyRef.current;
+    if (!chatBody) return undefined;
+
+    const updateSidebarWidthLimit = () => {
+      const maxWidth = Math.min(480, Math.max(180, chatBody.clientWidth - 180));
+      setSidebarWidthLimit(maxWidth);
+      setOnlineUsersWidth((width) => Math.min(width, maxWidth));
+    };
+
+    const observer = new ResizeObserver(updateSidebarWidthLimit);
+    observer.observe(chatBody);
+    updateSidebarWidthLimit();
+
+    return () => observer.disconnect();
+  }, []);
 
   const notifyHostPresence = useCallback((type) => {
     if (
@@ -127,9 +205,48 @@ const Chat = () => {
         return;
       }
 
+      const topicInfoMessage = event.data;
+      if (
+        event.source === window.parent
+        && allowedParentOrigins.includes(event.origin)
+        && topicInfoMessage?.type === 'SET_TOPIC_INFO'
+        && topicInfoMessage.topicId === initialTopicId
+        && typeof topicInfoMessage.title === 'string'
+        && topicInfoMessage.title.trim().length > 0
+        && topicInfoMessage.title.trim().length <= 255
+      ) {
+        hostOriginRef.current = event.origin;
+        setTopicInfo({
+          title: topicInfoMessage.title.trim(),
+        });
+        return;
+      }
+
       const users = getTrustedOnlineUsers(event, allowedParentOrigins, window.parent);
       if (users !== null) {
         hostOriginRef.current = event.origin;
+        const previousUsers = previousPresenceRef.current;
+        if (previousUsers !== null) {
+          const previousById = new Map(previousUsers.map((user) => [user.id, user]));
+          const currentById = new Map(users.map((user) => [user.id, user]));
+          const systemMessages = [];
+
+          users.forEach((user) => {
+            if (!previousById.has(user.id)) {
+              systemMessages.push(createSystemMessage(`${user.name} a rejoint le salon.`));
+            }
+          });
+          previousUsers.forEach((user) => {
+            if (!currentById.has(user.id)) {
+              systemMessages.push(createSystemMessage(`${user.name} a quitté le salon.`));
+            }
+          });
+
+          if (systemMessages.length > 0) {
+            setMessages((previous) => sortMessagesByTimestamp([...previous, ...systemMessages]));
+          }
+        }
+        previousPresenceRef.current = users;
         setOnlineUsers(users);
         setHasPresenceData(true);
       }
@@ -139,7 +256,7 @@ const Chat = () => {
     window.parent.postMessage({ type: 'CHAT_READY' }, parentOrigin || '*');
 
     return () => window.removeEventListener('message', handleHostMessage);
-  }, [hasValidTopic, parentOrigin]);
+  }, [hasValidTopic, parentOrigin, createSystemMessage, initialTopicId]);
 
   useEffect(() => {
     if (!hasValidTopic || !authToken) return undefined;
@@ -184,7 +301,7 @@ const Chat = () => {
         setMessages((previous) => {
           const unique = new Map(previous.map((message) => [message.id, message]));
           page.forEach((message) => unique.set(message.id, message));
-          return Array.from(unique.values()).sort((a, b) => a.id - b.id);
+          return sortMessagesByTimestamp(Array.from(unique.values()));
         });
       } catch (loadError) {
         if (isMounted) {
@@ -227,7 +344,7 @@ const Chat = () => {
       setMessages((previous) => {
         const unique = new Map(previous.map((message) => [message.id, message]));
         joinedMessages.forEach((message) => unique.set(message.id, message));
-        return Array.from(unique.values()).sort((a, b) => a.id - b.id);
+        return sortMessagesByTimestamp(Array.from(unique.values()));
       });
       setConnectionState('connected');
       setConnectionError('');
@@ -272,7 +389,7 @@ const Chat = () => {
       if (!isMounted) return;
       setMessages((previous) => {
         if (previous.some((item) => item.id === message.id)) return previous;
-        return [...previous, mapMessageDTO(message)];
+        return sortMessagesByTimestamp([...previous, mapMessageDTO(message)]);
           });
     });
     socket.on('message_deleted', ({ topicId: deletedTopicId, messageId }) => {
@@ -316,6 +433,49 @@ const Chat = () => {
     loadOlderRef.current?.();
   };
 
+  const getSidebarWidthLimit = () => {
+    return sidebarWidthLimit;
+  };
+
+  const handleSidebarResizeStart = (event) => {
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    sidebarResizeRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: onlineUsersWidth,
+    };
+  };
+
+  const handleSidebarResize = (event) => {
+    const drag = sidebarResizeRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const nextWidth = drag.startWidth + drag.startX - event.clientX;
+    setOnlineUsersWidth(Math.max(180, Math.min(getSidebarWidthLimit(), nextWidth)));
+  };
+
+  const handleSidebarResizeEnd = (event) => {
+    if (sidebarResizeRef.current?.pointerId === event.pointerId) {
+      sidebarResizeRef.current = null;
+    }
+  };
+
+  const handleSidebarResizeKeyDown = (event) => {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      const direction = event.key === 'ArrowLeft' ? 1 : -1;
+      setOnlineUsersWidth((width) => (
+        Math.max(180, Math.min(getSidebarWidthLimit(), width + direction * 16))
+      ));
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      setOnlineUsersWidth(180);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      setOnlineUsersWidth(getSidebarWidthLimit());
+    }
+  };
+
   const handleSendMessage = (messageText) => {
     if (!messageText.trim()) return { ok: false, error: 'Le message est vide.' };
     return sendChatMessage(socketRef.current, messageText.trim(), initialTopicId, authUserId);
@@ -328,10 +488,41 @@ const Chat = () => {
       return;
     }
     if (pendingDeleteTimeoutsRef.current.has(messageId)) return;
-    if (!window.confirm('Voulez-vous vraiment supprimer ce message ? Cette action est irréversible.')) {
+    deleteConfirmationReturnFocusRef.current = document.activeElement;
+    setDeleteConfirmationId(messageId);
+  };
+
+  const handleDeleteConfirmationKeyDown = (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setDeleteConfirmationId(null);
       return;
     }
 
+    if (event.key !== 'Tab') return;
+
+    const firstButton = deleteConfirmationCancelRef.current;
+    const lastButton = deleteConfirmationConfirmRef.current;
+    if (event.shiftKey && document.activeElement === firstButton) {
+      event.preventDefault();
+      lastButton?.focus();
+    } else if (!event.shiftKey && document.activeElement === lastButton) {
+      event.preventDefault();
+      firstButton?.focus();
+    }
+  };
+
+  const confirmDeleteMessage = () => {
+    const messageId = deleteConfirmationId;
+    if (messageId === null) return;
+    const socket = socketRef.current;
+    if (!socket?.connected) {
+      setDeleteConfirmationId(null);
+      setDeleteError('Impossible de supprimer le message : vous êtes déconnecté.');
+      return;
+    }
+
+    setDeleteConfirmationId(null);
     setDeleteError('');
     setPendingDeleteIds((previous) => [...previous, messageId]);
     const timer = window.setTimeout(() => {
@@ -446,64 +637,125 @@ const Chat = () => {
 
   return (
     <div className="chat-container">
-      <div className="chat-header">
-        <h2>Salon #{new URLSearchParams(window.location.search).get('topicId')}</h2>
-        <div className="connection-status">
-          <span
-            className={`status status-${connectionState}`}
-            role="status"
-            aria-live="polite"
-          >
-            {connectionLabel}
-          </span>
-          {connectionState === 'disconnected' && (
-            <button type="button" onClick={handleReconnect} className="retry-button">
-              Réessayer
+      <div className="chat-content" inert={isDeleteConfirmationOpen}>
+        <div className="chat-header">
+          <div className="chat-topic-heading">
+            <h2>{topicInfo?.title || 'Nom du salon non communiqué'}</h2>
+            <p>Salon #{initialTopicId}</p>
+          </div>
+          <div className="connection-status">
+            <span
+              className={`status status-${connectionState}`}
+              role="status"
+              aria-live="polite"
+            >
+              {connectionLabel}
+            </span>
+            {connectionState === 'disconnected' && (
+              <button type="button" onClick={handleReconnect} className="retry-button">
+                Réessayer
+              </button>
+            )}
+            <button type="button" onClick={handleLeave} className="leave-button">
+              Quitter
             </button>
-          )}
-          <button type="button" onClick={handleLeave} className="leave-button">
-            Quitter
-          </button>
+          </div>
         </div>
-      </div>
 
-      {connectionError && <p className="chat-notice" role="alert">{connectionError}</p>}
-      {error && (
-        <p className="chat-notice" role="alert">
-          {error}
-          <button type="button" onClick={() => retryHistoryRef.current?.()}>
-            Réessayer l’historique
-          </button>
-        </p>
-      )}
-      {deleteError && <p className="chat-notice" role="alert">{deleteError}</p>}
+        {connectionError && <p className="chat-notice" role="alert">{connectionError}</p>}
+        {error && (
+          <p className="chat-notice" role="alert">
+            {error}
+            <button type="button" onClick={() => retryHistoryRef.current?.()}>
+              Réessayer l’historique
+            </button>
+          </p>
+        )}
+        {deleteError && <p className="chat-notice" role="alert">{deleteError}</p>}
 
-      <div className="chat-body">
-        <div className="messages-section">
-          <MessageList 
-            messages={messages} 
-            currentUser={currentUser?.id}
-            users={onlineUsers}
-            onDeleteMessage={handleDeleteMessage}
-            pendingDeleteIds={pendingDeleteIds}
-            listRef={messageListRef}
-            onScroll={handleMessageListScroll}
-            hasMoreHistory={hasMoreHistory}
-            isLoadingOlder={isLoadingOlder}
-            historyError={historyError}
-            onLoadOlder={handleLoadOlder}
+        <div className="chat-body" ref={chatBodyRef}>
+          <div className="messages-section">
+            <MessageList
+              messages={messages}
+              currentUser={currentUser?.id}
+              users={onlineUsers}
+              onDeleteMessage={handleDeleteMessage}
+              pendingDeleteIds={pendingDeleteIds}
+              listRef={messageListRef}
+              onScroll={handleMessageListScroll}
+              hasMoreHistory={hasMoreHistory}
+              isLoadingOlder={isLoadingOlder}
+              historyError={historyError}
+              onLoadOlder={handleLoadOlder}
+            />
+          </div>
+
+          <div
+            className="sidebar-resize-handle"
+            role="separator"
+            aria-label="Redimensionner la liste des utilisateurs en ligne"
+            aria-orientation="vertical"
+            aria-valuemin={180}
+            aria-valuemax={sidebarWidthLimit}
+            aria-valuenow={onlineUsersWidth}
+            tabIndex={0}
+            onPointerDown={handleSidebarResizeStart}
+            onPointerMove={handleSidebarResize}
+            onPointerUp={handleSidebarResizeEnd}
+            onPointerCancel={handleSidebarResizeEnd}
+            onKeyDown={handleSidebarResizeKeyDown}
           />
+
+          <div
+            className="users-section"
+            style={{ '--users-section-width': `${onlineUsersWidth}px` }}
+          >
+
+            <UserList users={onlineUsers} presenceAvailable={hasPresenceData} />
+          </div>
         </div>
-        
-        <div className="users-section">
-          <UserList users={onlineUsers} presenceAvailable={hasPresenceData} />
-        </div>
+
+        <MessageInput
+          onSendMessage={handleSendMessage}
+          disabled={!isConnected}
+        />
       </div>
 
-      <MessageInput 
-        onSendMessage={handleSendMessage}
-        disabled={!isConnected}
-      />
+      {isDeleteConfirmationOpen && (
+        <div className="delete-confirmation-overlay" role="presentation">
+          <div
+            className="delete-confirmation-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-confirmation-title"
+            aria-describedby="delete-confirmation-description"
+            onKeyDown={handleDeleteConfirmationKeyDown}
+          >
+            <h3 id="delete-confirmation-title">Supprimer le message ?</h3>
+            <p id="delete-confirmation-description">
+              Cette action est irréversible.
+            </p>
+            <div className="delete-confirmation-actions">
+              <button
+                type="button"
+                className="delete-confirmation-cancel"
+                ref={deleteConfirmationCancelRef}
+                onClick={() => setDeleteConfirmationId(null)}
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                className="delete-confirmation-confirm"
+                ref={deleteConfirmationConfirmRef}
+                onClick={confirmDeleteMessage}
+              >
+                Supprimer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
