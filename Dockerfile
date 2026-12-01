@@ -8,12 +8,12 @@ RUN npm ci
 COPY ./client/package*.json ./client/
 RUN npm --prefix client ci
 
+COPY tsconfig.json ./
 COPY prisma ./prisma
 COPY prisma7.config.ts ./prisma7.config.ts
 RUN DATABASE_URL="postgresql://build:build@localhost:5432/build" \
     npx prisma generate --config=prisma7.config.ts
 
-COPY tsconfig.json ./
 COPY shared/ ./shared/
 COPY src ./src
 COPY client ./client
