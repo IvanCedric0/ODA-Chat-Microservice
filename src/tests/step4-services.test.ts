@@ -615,6 +615,7 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
       let consumeHandler: ((msg: any) => void) | null = null;
       let ackCalls = 0;
       let nackRequeueCalls = 0;
+      let nackDropCalls = 0;
 
       t.mock.method(amqp, 'connect', async () => ({
         on: () => undefined,
@@ -631,6 +632,7 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
           },
           nack: (_msg: any, _allUpTo?: boolean, requeue?: boolean) => {
             if (requeue) nackRequeueCalls++;
+            else nackDropCalls++;
           },
         }),
         close: async () => undefined,
@@ -660,6 +662,18 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
         });
         await new Promise((r) => setImmediate(r));
       };
+
+      // -1. JSON valide mais non-objet (null / []) -> nack sans requeue, pas de crash
+      for (const raw of ['null', '[]']) {
+        (consumeHandler as (msg: any) => void)({
+          content: Buffer.from(raw),
+          fields: { routingKey: 'identity.user_disabled' },
+        });
+        await new Promise((r) => setImmediate(r));
+      }
+      assert.strictEqual(nackDropCalls, 2);
+      assert.strictEqual(ackCalls, 0);
+      assert.strictEqual(nackRequeueCalls, 0);
 
       // 0. Échec de persistance -> déconnecte et bloque localement malgré l'erreur DB, mais nack(requeue=true)
       const disabledToken = signForUser(USER_10);
@@ -776,6 +790,91 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
         'unit-test-order-secret',
       );
       assert.strictEqual((await verify(token))?.userId, USER_20);
+
+      await handle.close();
+    });
+
+    it('révoque et déconnecte immédiatement une seconde session sans attendre une écriture lente de la première', async (t) => {
+      await clearRevocationsForTesting();
+      const sid1 = randomUUID().toLowerCase();
+      const sid2 = randomUUID().toLowerCase();
+      let sid2Disconnected = false;
+
+      const fakeIo = {
+        fetchSockets: async () => [
+          {
+            data: { userId: USER_20, tenantId: TENANT_A, sessionId: sid2 },
+            emit: () => undefined,
+            disconnect: () => {
+              sid2Disconnected = true;
+            },
+          },
+        ],
+      } as unknown as ChatServer;
+      let consumeHandler: ((msg: any) => void) | null = null;
+      let ackCalls = 0;
+
+      t.mock.method(amqp, 'connect', async () => ({
+        on: () => undefined,
+        createChannel: async () => ({
+          on: () => undefined,
+          assertExchange: async () => undefined,
+          assertQueue: async () => ({ queue: 'chat.identity-events' }),
+          bindQueue: async () => undefined,
+          consume: async (_q: string, handler: (msg: any) => void) => {
+            consumeHandler = handler;
+          },
+          ack: () => {
+            ackCalls++;
+          },
+          nack: () => undefined,
+        }),
+        close: async () => undefined,
+      }) as any);
+
+      const handle = await startIdentityEventsConsumer(fakeIo, undefined, 'amqp://127.0.0.1:5672');
+      assert.ok(handle);
+      assert.ok(consumeHandler);
+
+      let releaseFirstWrite!: () => void;
+      blockUpsertPromise = new Promise<void>((resolve) => {
+        releaseFirstWrite = resolve;
+      });
+
+      const dispatch = (payload: Record<string, unknown>) => {
+        (consumeHandler as (msg: any) => void)({
+          content: Buffer.from(JSON.stringify({ type: 'identity.session_revoked', payload })),
+          fields: { routingKey: 'identity.session_revoked' },
+        });
+      };
+
+      // Session 1 est bloquée sur son écriture DB, puis Session 2 du même user arrive
+      dispatch({ session_id: sid1, user_id: USER_20 });
+      await new Promise((r) => setImmediate(r));
+      blockUpsertPromise = null;
+
+      dispatch({ session_id: sid2, user_id: USER_20 });
+      await new Promise((r) => setImmediate(r));
+
+      // Session 2 doit déjà être bloquée localement, déconnectée et acquittée avant la fin de Session 1
+      assert.strictEqual(sid2Disconnected, true);
+      assert.strictEqual(ackCalls, 1);
+
+      const verify = createJwtVerifier({
+        nodeEnv: 'development',
+        jwtSecret: 'unit-test-parallel-session-secret',
+        jwtIssuer: 'https://auth.odc.test',
+        jwtAudience: 'odc-services',
+      });
+      const sid2Token = jwt.sign(
+        { sub: USER_20, tid: TENANT_A, sid: sid2, membership: 'ACADEMICIAN', token_use: 'access', client_id: 'dev' },
+        'unit-test-parallel-session-secret',
+      );
+      assert.strictEqual(await verify(sid2Token), null);
+
+      releaseFirstWrite();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.strictEqual(ackCalls, 2);
 
       await handle.close();
     });

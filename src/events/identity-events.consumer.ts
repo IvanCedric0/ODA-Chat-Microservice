@@ -84,9 +84,10 @@ async function handleMembershipChanged(io: ChatServer, payload: Record<string, u
     )
 }
 
-function getOrderingKey(payload: Record<string, unknown>): string | null {
-    if (isUuid(payload.user_id)) return `user:${payload.user_id.toLowerCase()}`
-    if (isUuid(payload.session_id)) return `session:${payload.session_id.toLowerCase()}`
+function getOrderingKey(eventType: string, payload: Record<string, unknown>): string | null {
+    if (eventType === 'identity.user_membership_changed' && isUuid(payload.user_id)) {
+        return `membership:${payload.user_id.toLowerCase()}`
+    }
     return null
 }
 
@@ -117,19 +118,26 @@ async function handleMessage(
     log?: ConsumerLogger,
 ) {
 
-    let event: IdentityEventEnvelope
+    let eventType: string
+    let payload: Record<string, unknown>
     try {
-        event = JSON.parse(msg.content.toString("utf8")) as IdentityEventEnvelope
+        const parsed: unknown = JSON.parse(msg.content.toString("utf8"))
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('Identity event payload must be a JSON object')
+        }
+        const event = parsed as IdentityEventEnvelope
+        eventType = typeof event.type === 'string' ? event.type : msg.fields.routingKey
+        payload =
+            event.payload !== null && typeof event.payload === 'object' && !Array.isArray(event.payload)
+                ? event.payload
+                : {}
     } catch (err: unknown) {
         log?.error(err, 'Invalid JSON format from RabbitMQ, dropping message')
         channel.nack(msg, false, false)
         return
     }
 
-    const eventType = typeof event.type === 'string' ? event.type : msg.fields.routingKey
-    const payload = event.payload ?? {}
-
-    await enqueueByKey(queues, getOrderingKey(payload), async () => {
+    await enqueueByKey(queues, getOrderingKey(eventType, payload), async () => {
         try {
             if (eventType === 'identity.session_revoked') {
                 await handleSessionRevoked(io, payload)
