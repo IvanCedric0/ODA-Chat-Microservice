@@ -463,14 +463,18 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
   describe('IdentityEventsConsumer (RabbitMQ retry & reconnect)', () => {
     const persisted = new Map<string, RevocationRecord>();
     let failUpsert = false;
+    let blockUpsertPromise: Promise<void> | null = null;
+    let removeCalls = 0;
 
     before(() => {
       configureRevocationStoreForTesting({
         async upsert(kind: RevocationKind, targetId: string, expiresAt: Date) {
+          if (blockUpsertPromise) await blockUpsertPromise;
           if (failUpsert) throw new Error('DB_UNAVAILABLE');
           persisted.set(`${kind}:${targetId}`, { kind, targetId, expiresAt });
         },
         async remove(kind: RevocationKind, targetId: string) {
+          removeCalls++;
           persisted.delete(`${kind}:${targetId}`);
         },
         async loadActive(now: Date) {
@@ -487,6 +491,7 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
 
     after(async () => {
       failUpsert = false;
+      blockUpsertPromise = null;
       await clearRevocationsForTesting();
       configureRevocationStoreForTesting();
     });
@@ -595,7 +600,18 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
 
     it("maintient le blocage d'un utilisateur désactivé même après un événement membership ACADEMICIAN", async (t) => {
       await clearRevocationsForTesting();
-      const fakeIo = { fetchSockets: async () => [] } as unknown as ChatServer;
+      let disconnectedCount = 0;
+      const fakeIo = {
+        fetchSockets: async () => [
+          {
+            data: { userId: USER_10, tenantId: TENANT_A },
+            emit: () => undefined,
+            disconnect: () => {
+              disconnectedCount++;
+            },
+          },
+        ],
+      } as unknown as ChatServer;
       let consumeHandler: ((msg: any) => void) | null = null;
       let ackCalls = 0;
       let nackRequeueCalls = 0;
@@ -645,15 +661,17 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
         await new Promise((r) => setImmediate(r));
       };
 
-      // 0. Échec de persistance -> nack(requeue=true), aucun ack
+      // 0. Échec de persistance -> déconnecte et bloque localement malgré l'erreur DB, mais nack(requeue=true)
+      const disabledToken = signForUser(USER_10);
       failUpsert = true;
       await emitEvent('identity.user_disabled', { user_id: USER_10 });
+      assert.strictEqual(disconnectedCount, 1);
+      assert.strictEqual(await verify(disabledToken), null);
       assert.strictEqual(nackRequeueCalls, 1);
       assert.strictEqual(ackCalls, 0);
       failUpsert = false;
 
-      // 1. Utilisateur désactivé puis membership ACADEMICIAN -> reste bloqué
-      const disabledToken = signForUser(USER_10);
+      // 1. Re-livraison réussie puis membership ACADEMICIAN -> reste bloqué
       await emitEvent('identity.user_disabled', { user_id: USER_10 });
       assert.strictEqual(ackCalls, 1);
       assert.strictEqual(await verify(disabledToken), null);
@@ -687,6 +705,79 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
 
       pruneExpiredRevocationCache(Date.now() + 50);
       assert.strictEqual(getRevocationCacheStatsForTesting().session, 1);
+    });
+
+    it('sérialise les événements du même utilisateur pour éviter qu’un VISITOR lent n’écrase un ACADEMICIAN plus récent', async (t) => {
+      await clearRevocationsForTesting();
+      removeCalls = 0;
+      const fakeIo = { fetchSockets: async () => [] } as unknown as ChatServer;
+      let consumeHandler: ((msg: any) => void) | null = null;
+      let ackCalls = 0;
+
+      t.mock.method(amqp, 'connect', async () => ({
+        on: () => undefined,
+        createChannel: async () => ({
+          on: () => undefined,
+          assertExchange: async () => undefined,
+          assertQueue: async () => ({ queue: 'chat.identity-events' }),
+          bindQueue: async () => undefined,
+          consume: async (_q: string, handler: (msg: any) => void) => {
+            consumeHandler = handler;
+          },
+          ack: () => {
+            ackCalls++;
+          },
+          nack: () => undefined,
+        }),
+        close: async () => undefined,
+      }) as any);
+
+      const handle = await startIdentityEventsConsumer(fakeIo, undefined, 'amqp://127.0.0.1:5672');
+      assert.ok(handle);
+      assert.ok(consumeHandler);
+
+      let releaseVisitorWrite!: () => void;
+      blockUpsertPromise = new Promise<void>((resolve) => {
+        releaseVisitorWrite = resolve;
+      });
+
+      const dispatch = (type: string, payload: Record<string, unknown>) => {
+        (consumeHandler as (msg: any) => void)({
+          content: Buffer.from(JSON.stringify({ type, payload })),
+          fields: { routingKey: type },
+        });
+      };
+
+      // Déclenche VISITOR (bloqué sur l'écriture DB) puis ACADEMICIAN immédiatement après
+      dispatch('identity.user_membership_changed', { user_id: USER_20, membership: 'VISITOR' });
+      await new Promise((r) => setImmediate(r));
+      dispatch('identity.user_membership_changed', { user_id: USER_20, membership: 'ACADEMICIAN' });
+      await new Promise((r) => setImmediate(r));
+
+      // ACADEMICIAN doit attendre la fin de VISITOR avant de nettoyer
+      assert.strictEqual(removeCalls, 0);
+      assert.strictEqual(ackCalls, 0);
+
+      blockUpsertPromise = null;
+      releaseVisitorWrite();
+      await new Promise((r) => setTimeout(r, 20));
+
+      assert.strictEqual(removeCalls, 1);
+      assert.strictEqual(ackCalls, 2);
+
+      const verify = createJwtVerifier({
+        nodeEnv: 'development',
+        jwtSecret: 'unit-test-order-secret',
+        jwtIssuer: 'https://auth.odc.test',
+        jwtAudience: 'odc-services',
+      });
+      const token = jwt.sign(
+        { sub: USER_20, tid: TENANT_A, membership: 'ACADEMICIAN', token_use: 'access', client_id: 'dev' },
+        'unit-test-order-secret',
+      );
+      assert.strictEqual((await verify(token))?.userId, USER_20);
+
+      await handle.close();
     });
   });
 });

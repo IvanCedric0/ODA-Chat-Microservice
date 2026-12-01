@@ -162,15 +162,17 @@ async function persistRevocation(
     if (now - lastCachePruneAt >= REVOCATION_PRUNE_INTERVAL_MS) {
         pruneExpiredRevocationCache(now);
     }
+
+    const targetId = id.toLowerCase();
+    const expiresAt = new Date(now + ttlMs);
+    // Applique le blocage local immédiatement avant la persistance asynchrone (fail-closed)
+    REVOCATION_CACHES[kind].set(targetId, expiresAt.getTime());
+
+    await revocationStore.upsert(kind, targetId, expiresAt);
     if (now - lastDbPruneAt >= REVOCATION_PRUNE_INTERVAL_MS && revocationStore.pruneExpired) {
         await revocationStore.pruneExpired(new Date(now));
         lastDbPruneAt = now;
     }
-
-    const targetId = id.toLowerCase();
-    const expiresAt = new Date(now + ttlMs);
-    await revocationStore.upsert(kind, targetId, expiresAt);
-    REVOCATION_CACHES[kind].set(targetId, expiresAt.getTime());
 }
 
 export const revokeSession = (sessionId: string, ttlMs?: number) =>

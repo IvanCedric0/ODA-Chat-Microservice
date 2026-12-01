@@ -24,21 +24,30 @@ const events = ['identity.session_revoked', 'identity.user_disabled', 'identity.
 const exchange = 'odc.events'
 const RETRY_DELAY_MS = 5000
 
+async function revokeAndDisconnect(persistPromise: Promise<void>, disconnect: () => Promise<void>) {
+    try {
+        await disconnect()
+    } finally {
+        await persistPromise
+    }
+}
+
 async function handleSessionRevoked(io: ChatServer, payload: Record<string, unknown>) {
     if (!isUuid(payload.session_id)) return
     const revokedSessionId = payload.session_id.toLowerCase()
-    await revokeSession(revokedSessionId)
 
-    const sockets = await io.fetchSockets()
-    for (const socket of sockets) {
-        if (socket.data.sessionId === revokedSessionId) {
-            socket.emit("error_event", {
-                code: "SESSION_REVOKED",
-                message: "Votre session a été révoquée"
-            })
-            socket.disconnect(true)
+    await revokeAndDisconnect(revokeSession(revokedSessionId), async () => {
+        const sockets = await io.fetchSockets()
+        for (const socket of sockets) {
+            if (socket.data.sessionId === revokedSessionId) {
+                socket.emit("error_event", {
+                    code: "SESSION_REVOKED",
+                    message: "Votre session a été révoquée"
+                })
+                socket.disconnect(true)
+            }
         }
-    }
+    })
 }
 
 async function disconnectUserSocket(io: ChatServer, userId: string, code: string, message: string) {
@@ -55,8 +64,10 @@ async function disconnectUserSocket(io: ChatServer, userId: string, code: string
 async function handleUserDisabled(io: ChatServer, payload: Record<string, unknown>) {
     if (!isUuid(payload.user_id)) return
     const userId = payload.user_id.toLowerCase()
-    await revokeUser(userId)
-    await disconnectUserSocket(io, userId, "USER_DISABLED", "Vous avez été déconnecté")
+    await revokeAndDisconnect(
+        revokeUser(userId),
+        () => disconnectUserSocket(io, userId, "USER_DISABLED", "Vous avez été déconnecté"),
+    )
 }
 
 async function handleMembershipChanged(io: ChatServer, payload: Record<string, unknown>) {
@@ -67,11 +78,44 @@ async function handleMembershipChanged(io: ChatServer, payload: Record<string, u
         return
     }
     if (payload.membership !== 'VISITOR') return
-    await revokeUserMembership(userId)
-    await disconnectUserSocket(io, userId, "USER_MEMBERSHIP_CHANGED", "Vous n'avez plus accès au salon")
+    await revokeAndDisconnect(
+        revokeUserMembership(userId),
+        () => disconnectUserSocket(io, userId, "USER_MEMBERSHIP_CHANGED", "Vous n'avez plus accès au salon"),
+    )
 }
 
-async function handleMessage(io: ChatServer, channel: Channel, msg: ConsumeMessage, log?: ConsumerLogger) {
+function getOrderingKey(payload: Record<string, unknown>): string | null {
+    if (isUuid(payload.user_id)) return `user:${payload.user_id.toLowerCase()}`
+    if (isUuid(payload.session_id)) return `session:${payload.session_id.toLowerCase()}`
+    return null
+}
+
+function enqueueByKey(
+    queues: Map<string, Promise<void>>,
+    key: string | null,
+    task: () => Promise<void>,
+): Promise<void> {
+    if (!key) return task()
+    const previous = queues.get(key) ?? Promise.resolve()
+    const tracked = previous
+        .catch(() => undefined)
+        .then(task)
+        .finally(() => {
+            if (queues.get(key) === tracked) {
+                queues.delete(key)
+            }
+        })
+    queues.set(key, tracked)
+    return tracked
+}
+
+async function handleMessage(
+    io: ChatServer,
+    channel: Channel,
+    msg: ConsumeMessage,
+    queues: Map<string, Promise<void>>,
+    log?: ConsumerLogger,
+) {
 
     let event: IdentityEventEnvelope
     try {
@@ -82,22 +126,24 @@ async function handleMessage(io: ChatServer, channel: Channel, msg: ConsumeMessa
         return
     }
 
-    try {
-        const eventType = typeof event.type === 'string' ? event.type : msg.fields.routingKey
-        const payload = event.payload ?? {}
+    const eventType = typeof event.type === 'string' ? event.type : msg.fields.routingKey
+    const payload = event.payload ?? {}
 
-        if (eventType === 'identity.session_revoked') {
-            await handleSessionRevoked(io, payload)
-        } else if (eventType === 'identity.user_disabled') {
-            await handleUserDisabled(io, payload)
-        } else if (eventType === 'identity.user_membership_changed') {
-            await handleMembershipChanged(io, payload)
+    await enqueueByKey(queues, getOrderingKey(payload), async () => {
+        try {
+            if (eventType === 'identity.session_revoked') {
+                await handleSessionRevoked(io, payload)
+            } else if (eventType === 'identity.user_disabled') {
+                await handleUserDisabled(io, payload)
+            } else if (eventType === 'identity.user_membership_changed') {
+                await handleMembershipChanged(io, payload)
+            }
+            channel.ack(msg)
+        } catch (err: unknown) {
+            log?.error(err, 'Failed to process identity event')
+            channel.nack(msg, false, true)
         }
-        channel.ack(msg)
-    } catch (err: unknown) {
-        log?.error(err, 'Failed to process identity event')
-        channel.nack(msg, false, true)
-    }
+    })
 }
 
 export async function startIdentityEventsConsumer(
@@ -112,6 +158,7 @@ export async function startIdentityEventsConsumer(
     let closed = false
     let timer: NodeJS.Timeout | null = null
     let connection: ChannelModel | null = null
+    const processingQueues = new Map<string, Promise<void>>()
 
     const scheduleRetry = () => {
         if (closed || timer) return
@@ -158,7 +205,7 @@ export async function startIdentityEventsConsumer(
                     recover("RabbitMQ consumer cancelled")
                     return
                 }
-                void handleMessage(io, channel, msg, log)
+                void handleMessage(io, channel, msg, processingQueues, log)
             })
             log?.info(`Listening to ${exchange} on queue ${q.queue}`)
         } catch (err: unknown) {
