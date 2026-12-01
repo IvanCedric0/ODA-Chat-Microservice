@@ -476,12 +476,15 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
       let connectCalls = 0;
       let consumeHandler: ((msg: any) => void) | null = null;
       let closeListener: (() => void) | null = null;
+      let channelCloseListener: (() => void) | null = null;
 
       t.mock.method(amqp, 'connect', async () => {
         connectCalls++;
         if (connectCalls === 1) throw new Error('ECONNREFUSED');
         const channel = {
-          on: () => undefined,
+          on: (event: string, cb: () => void) => {
+            if (event === 'close') channelCloseListener = cb;
+          },
           assertExchange: async () => undefined,
           assertQueue: async () => ({ queue: 'chat.identity-events' }),
           bindQueue: async () => undefined,
@@ -519,10 +522,23 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
       await new Promise((r) => setImmediate(r));
       assert.strictEqual(disconnected, true);
 
-      (closeListener as (() => void) | null)?.();
+      // Annulation du consumer (msg = null) -> relance une connexion
+      (consumeHandler as (msg: any) => void)(null);
       t.mock.timers.tick(5000);
       await new Promise((r) => setImmediate(r));
       assert.strictEqual(connectCalls, 3);
+
+      // Fermeture du canal -> relance une connexion
+      (channelCloseListener as (() => void) | null)?.();
+      t.mock.timers.tick(5000);
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(connectCalls, 4);
+
+      // Fermeture de la connexion -> relance une connexion
+      (closeListener as (() => void) | null)?.();
+      t.mock.timers.tick(5000);
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(connectCalls, 5);
 
       await handle.close();
     });

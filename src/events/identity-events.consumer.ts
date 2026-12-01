@@ -55,8 +55,7 @@ async function handleMembershipChanged(io: ChatServer, payload: Record<string, u
     await disconnectUserSocket(io, payload.user_id.toLowerCase(), "USER_MEMBERSHIP_CHANGED", "Vous n'avez plus accès au salon")
 }
 
-async function handleMessage(io: ChatServer, channel: Channel, msg: ConsumeMessage | null, log?: ConsumerLogger) {
-    if (!msg) return
+async function handleMessage(io: ChatServer, channel: Channel, msg: ConsumeMessage, log?: ConsumerLogger) {
 
     let event: IdentityEventEnvelope
     try {
@@ -116,18 +115,21 @@ export async function startIdentityEventsConsumer(
                 return
             }
 
+            const recover = (reason: string) => {
+                if (closed || connection !== conn) return
+                connection = null
+                log?.warn({}, `${reason}; retrying in 5s`)
+                void conn?.close().catch(() => undefined)
+                scheduleRetry()
+            }
+
             connection = conn
             conn.on("error", (err) => log?.error(err, "RabbitMQ connection error"))
-            conn.on("close", () => {
-                if (connection === conn) connection = null
-                if (!closed) {
-                    log?.warn({}, "RabbitMQ connection closed; retrying in 5s")
-                    scheduleRetry()
-                }
-            })
+            conn.on("close", () => recover("RabbitMQ connection closed"))
 
             const channel = await conn.createChannel()
             channel.on("error", (err) => log?.error(err, "RabbitMQ channel connection error"))
+            channel.on("close", () => recover("RabbitMQ channel closed"))
             await channel.assertExchange(exchange, 'topic', { durable: true })
             const q = await channel.assertQueue('chat.identity-events', { durable: true })
 
@@ -135,7 +137,13 @@ export async function startIdentityEventsConsumer(
                 await channel.bindQueue(q.queue, exchange, event)
             }
 
-            await channel.consume(q.queue, (msg) => void handleMessage(io, channel, msg, log))
+            await channel.consume(q.queue, (msg) => {
+                if (!msg) {
+                    recover("RabbitMQ consumer cancelled")
+                    return
+                }
+                void handleMessage(io, channel, msg, log)
+            })
             log?.info(`Listening to ${exchange} on queue ${q.queue}`)
         } catch (err: unknown) {
             if (connection === conn) connection = null
