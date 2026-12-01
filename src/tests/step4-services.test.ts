@@ -2,9 +2,12 @@ import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { describe, it, beforeEach, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import amqp from 'amqplib';
 import jwt from 'jsonwebtoken';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
 import { createJwtVerifier } from '../services/auth.service.js';
+import { startIdentityEventsConsumer } from '../events/identity-events.consumer.js';
+import type { ChatServer } from '../sockets/socket.handler.js';
 import { MessageService } from '../services/message.service.js';
 import type { MessageRepository } from '../repositories/message.repo.js';
 import type { TopicRepository } from '../repositories/topic.repo.js';
@@ -443,6 +446,85 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
 
       assert.strictEqual((await devVerify(hsToken))?.userId, USER_10);
       assert.strictEqual(await prodVerify(hsToken), null);
+    });
+  });
+
+  describe('IdentityEventsConsumer (RabbitMQ retry & reconnect)', () => {
+    it('retourne null quand RABBITMQ_URL est absent', async () => {
+      const fakeIo = { fetchSockets: async () => [] } as unknown as ChatServer;
+      const handle = await startIdentityEventsConsumer(fakeIo, undefined, '');
+      assert.strictEqual(handle, null);
+    });
+
+    it('réessaie après échec initial, traite session_revoked et reconnecte sur coupure', async (t) => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+
+      const sessionId = randomUUID().toLowerCase();
+      let disconnected = false;
+      const fakeIo = {
+        fetchSockets: async () => [
+          {
+            data: { userId: USER_10, tenantId: TENANT_A, sessionId },
+            emit: () => undefined,
+            disconnect: () => {
+              disconnected = true;
+            },
+          },
+        ],
+      } as unknown as ChatServer;
+
+      let connectCalls = 0;
+      let consumeHandler: ((msg: any) => void) | null = null;
+      let closeListener: (() => void) | null = null;
+
+      t.mock.method(amqp, 'connect', async () => {
+        connectCalls++;
+        if (connectCalls === 1) throw new Error('ECONNREFUSED');
+        const channel = {
+          on: () => undefined,
+          assertExchange: async () => undefined,
+          assertQueue: async () => ({ queue: 'chat.identity-events' }),
+          bindQueue: async () => undefined,
+          consume: async (_q: string, handler: (msg: any) => void) => {
+            consumeHandler = handler;
+          },
+          ack: () => undefined,
+          nack: () => undefined,
+        };
+        return {
+          on: (event: string, cb: () => void) => {
+            if (event === 'close') closeListener = cb;
+          },
+          createChannel: async () => channel,
+          close: async () => undefined,
+        } as any;
+      });
+
+      const handle = await startIdentityEventsConsumer(fakeIo, undefined, 'amqp://127.0.0.1:5672');
+      assert.ok(handle);
+      assert.strictEqual(connectCalls, 1);
+
+      t.mock.timers.tick(5000);
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(connectCalls, 2);
+      assert.ok(consumeHandler);
+
+      (consumeHandler as (msg: any) => void)({
+        content: Buffer.from(JSON.stringify({
+          type: 'identity.session_revoked',
+          payload: { session_id: sessionId.toUpperCase(), user_id: USER_10, reason: 'admin_revoked' },
+        })),
+        fields: { routingKey: 'identity.session_revoked' },
+      });
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(disconnected, true);
+
+      (closeListener as (() => void) | null)?.();
+      t.mock.timers.tick(5000);
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(connectCalls, 3);
+
+      await handle.close();
     });
   });
 });

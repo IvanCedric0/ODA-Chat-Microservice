@@ -21,23 +21,30 @@ const setStatus = (message) => {
   status.textContent = message;
 };
 
+const normalizeId = (id) => (typeof id === 'string' ? id.trim().toLowerCase() : '');
+
 const readOnlineUsers = () => {
   const users = JSON.parse(usersInput.value);
   if (!Array.isArray(users)) {
     throw new Error('La présence doit être un tableau JSON.');
   }
-  return users;
+  return users.map((user) => (
+    user && typeof user === 'object' && typeof user.id === 'string'
+      ? { ...user, id: normalizeId(user.id) }
+      : user
+  ));
 };
 
 const applyPresenceUpdate = (topicId, user, isJoining, broadcast) => {
-  if (topicId !== currentTopicId) return;
+  const userId = normalizeId(user?.id);
+  if (topicId !== currentTopicId || !userId) return;
 
-  const existingUser = onlineUsers.find((onlineUser) => onlineUser.id === user.id);
-  onlineUsers = onlineUsers.filter((onlineUser) => onlineUser.id !== user.id);
+  const existingUser = onlineUsers.find((onlineUser) => onlineUser.id === userId);
+  onlineUsers = onlineUsers.filter((onlineUser) => onlineUser.id !== userId);
   if (isJoining) {
     onlineUsers.push({
-      id: user.id,
-      name: user.name?.trim() || existingUser?.name || `Utilisateur ${user.id}`,
+      id: userId,
+      name: user.name?.trim() || existingUser?.name || `Utilisateur ${userId}`,
     });
   }
 
@@ -53,8 +60,8 @@ const applyPresenceUpdate = (topicId, user, isJoining, broadcast) => {
       type: isJoining ? 'CHAT_PARTICIPANT_JOINED' : 'CHAT_PARTICIPANT_LEFT',
       topicId,
       user: {
-        id: user.id,
-        name: user.name?.trim() || existingUser?.name || `Utilisateur ${user.id}`,
+        id: userId,
+        name: user.name?.trim() || existingUser?.name || `Utilisateur ${userId}`,
       },
     });
   }
@@ -87,8 +94,9 @@ window.addEventListener('message', (event) => {
       return;
     }
 
-    const user = onlineUsers.find((onlineUser) => onlineUser.id === userId)
-      || { id: userId, name: `Utilisateur ${userId}` };
+    const normalizedUserId = normalizeId(userId);
+    const user = onlineUsers.find((onlineUser) => onlineUser.id === normalizedUserId)
+      || { id: normalizedUserId, name: `Utilisateur ${normalizedUserId}` };
     const isJoining = event.data.type === 'CHAT_JOIN';
     applyPresenceUpdate(topicId, user, isJoining, true);
     if (!isJoining) setStatus('Vous avez quitté le salon.');

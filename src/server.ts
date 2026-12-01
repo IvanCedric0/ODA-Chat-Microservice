@@ -111,12 +111,7 @@ export async function buildServer(options: { logger?: boolean; basePath?: string
     io.use(socketAuthMiddleware);
     registerChathandlers(io);
 
-    let identityConsumer : {close: () => Promise<void>} | null = null
-    try {
-        identityConsumer =  await startIdentityEventsConsumer(io, fastify.log);
-    } catch(err) {
-       fastify.log.warn(err, "RabbitMQ unavailable; identity events consumer disabled") 
-    }
+    const identityConsumer = await startIdentityEventsConsumer(io, fastify.log);
 
     topicService.onParticipantRemoved = (topicId, userId) =>
         evictUserFromTopic(io, topicId, userId);

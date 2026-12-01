@@ -7,16 +7,24 @@ interface IdentityEventEnvelope {
     type?: unknown;
     payload?: Record<string, unknown>;
 }
+
+type ConsumerLogger = {
+    info: (msg: string) => void;
+    warn: (obj: unknown, msg?: string) => void;
+    error: (err: unknown, msg?: string) => void;
+};
+
 const events = ['identity.session_revoked', 'identity.user_disabled', 'identity.user_membership_changed']
 const exchange = 'odc.events'
+const RETRY_DELAY_MS = 5000
 
-async function handleSessionRevoked(io:ChatServer, payload: Record<string, unknown>) {
-    if(!isUuid(payload.session_id)) return
+async function handleSessionRevoked(io: ChatServer, payload: Record<string, unknown>) {
+    if (!isUuid(payload.session_id)) return
     const revokedSessionId = payload.session_id.toLowerCase()
 
-    const sockets = await io.fetchSockets() 
-    for(const socket of sockets){
-        if(socket.data.sessionId === revokedSessionId){
+    const sockets = await io.fetchSockets()
+    for (const socket of sockets) {
+        if (socket.data.sessionId === revokedSessionId) {
             socket.emit("error_event", {
                 code: "SESSION_REVOKED",
                 message: "Votre session a été révoquée"
@@ -26,96 +34,127 @@ async function handleSessionRevoked(io:ChatServer, payload: Record<string, unkno
     }
 }
 
-async function disconnectUserSocket(io:ChatServer, userId: string, code: string, message: string) {
-    const  sockets = await io.fetchSockets()
+async function disconnectUserSocket(io: ChatServer, userId: string, code: string, message: string) {
+    const sockets = await io.fetchSockets()
 
-    for(const socket of sockets){
-        if(socket.data.userId === userId){
-            socket.emit("error_event", {code: code, message: message})
+    for (const socket of sockets) {
+        if (socket.data.userId === userId) {
+            socket.emit("error_event", { code, message })
             socket.disconnect(true)
         }
     }
 }
 
-async function handleUserDisabled(io:ChatServer, payload: Record<string, unknown>) {
-    if(!isUuid(payload.user_id)) return
-
-    const disabledUserId = payload.user_id.toLowerCase()
-    const code = "USER_DISABLED"
-    const msg = "Vous avez été déconnecté"
-    await disconnectUserSocket(io, disabledUserId, code, msg )
+async function handleUserDisabled(io: ChatServer, payload: Record<string, unknown>) {
+    if (!isUuid(payload.user_id)) return
+    await disconnectUserSocket(io, payload.user_id.toLowerCase(), "USER_DISABLED", "Vous avez été déconnecté")
 }
 
-async function handleMembershipChanged(io:ChatServer, payload: Record<string, unknown>) {
-    if(!isUuid(payload.user_id)) return
-    if(payload.membership !== 'VISITOR') return
+async function handleMembershipChanged(io: ChatServer, payload: Record<string, unknown>) {
+    if (!isUuid(payload.user_id) || payload.membership !== 'VISITOR') return
+    await disconnectUserSocket(io, payload.user_id.toLowerCase(), "USER_MEMBERSHIP_CHANGED", "Vous n'avez plus accès au salon")
+}
 
-    const membershipChangedUserId = payload.user_id.toLowerCase()
-    const code = "USER_MEMBERSHIP_CHANGED"
-    const msg = "Vous n'avez plus accès au salon"
-    await disconnectUserSocket(io, membershipChangedUserId, code, msg )
- 
+async function handleMessage(io: ChatServer, channel: Channel, msg: ConsumeMessage | null, log?: ConsumerLogger) {
+    if (!msg) return
+
+    let event: IdentityEventEnvelope
+    try {
+        event = JSON.parse(msg.content.toString("utf8")) as IdentityEventEnvelope
+    } catch (err: unknown) {
+        log?.error(err, 'Invalid JSON format from RabbitMQ, dropping message')
+        channel.nack(msg, false, false)
+        return
+    }
+
+    try {
+        const eventType = typeof event.type === 'string' ? event.type : msg.fields.routingKey
+        const payload = event.payload ?? {}
+
+        if (eventType === 'identity.session_revoked') {
+            await handleSessionRevoked(io, payload)
+        } else if (eventType === 'identity.user_disabled') {
+            await handleUserDisabled(io, payload)
+        } else if (eventType === 'identity.user_membership_changed') {
+            await handleMembershipChanged(io, payload)
+        }
+        channel.ack(msg)
+    } catch (err: unknown) {
+        log?.error(err, 'Failed to process identity event')
+        channel.nack(msg, false, true)
+    }
 }
 
 export async function startIdentityEventsConsumer(
-    io: ChatServer, 
-    log?: { info: (msg: string) => void; warn: (msg: string) => void; error: (err: unknown, msg?: string) => void },
-){
-    if (!env.rabbitmqUrl){
+    io: ChatServer,
+    log?: ConsumerLogger,
+    rabbitmqUrl: string | undefined = env.rabbitmqUrl,
+) {
+    if (!rabbitmqUrl) {
         return null
     }
 
-    const connect: ChannelModel = await amqp.connect(env.rabbitmqUrl)
-    connect.on("error", (err) => log?.error(err, "RabbitMQ connection error"))
-    const channel: Channel =  await connect.createChannel()
-    channel.on("error", (err) => log?.error(err, "RabbitMQ channel connection error"))
+    let closed = false
+    let timer: NodeJS.Timeout | null = null
+    let connection: ChannelModel | null = null
 
-    await channel.assertExchange(exchange, 'topic', {
-        durable: true
-    })
-
-    const q = await channel.assertQueue('chat.identity-events', {durable: true})
-
-    for (const event of events) {
-        await channel.bindQueue(q.queue, exchange, event)
+    const scheduleRetry = () => {
+        if (closed || timer) return
+        timer = setTimeout(() => {
+            timer = null
+            void connect()
+        }, RETRY_DELAY_MS)
+        timer.unref?.()
     }
 
-    await channel.consume(q.queue, async (msg: ConsumeMessage | null) => {
-        if (!msg) return
-
-        let event: IdentityEventEnvelope
-
-        try{
-            event = JSON.parse(msg.content.toString("utf8")) as IdentityEventEnvelope
-        }catch(err: any){
-            log?.error(err, 'Invalid JSON format from RabbitMQ, dropping message')
-            channel.nack(msg,false, false)
-            return 
-        }
-
-        try{ 
-            const eventType = typeof event.type === 'string' ? event.type : msg.fields.routingKey
-            const payload = event.payload ?? {}
-
-            if (eventType === 'identity.session_revoked') {
-                await handleSessionRevoked(io, payload)
-            } else if(eventType === 'identity.user_disabled'){
-                await handleUserDisabled(io, payload)
-            }else if (eventType === 'identity.user_membership_changed'){
-                await handleMembershipChanged(io, payload)
+    const connect = async () => {
+        let conn: ChannelModel | null = null
+        try {
+            conn = await amqp.connect(rabbitmqUrl)
+            if (closed) {
+                await conn.close().catch(() => undefined)
+                return
             }
-            channel.ack(msg)
-        }catch(err: any){
-            log?.error(err, 'Failed to process identity event')
-            channel.nack(msg, false, true)
+
+            connection = conn
+            conn.on("error", (err) => log?.error(err, "RabbitMQ connection error"))
+            conn.on("close", () => {
+                if (connection === conn) connection = null
+                if (!closed) {
+                    log?.warn({}, "RabbitMQ connection closed; retrying in 5s")
+                    scheduleRetry()
+                }
+            })
+
+            const channel = await conn.createChannel()
+            channel.on("error", (err) => log?.error(err, "RabbitMQ channel connection error"))
+            await channel.assertExchange(exchange, 'topic', { durable: true })
+            const q = await channel.assertQueue('chat.identity-events', { durable: true })
+
+            for (const event of events) {
+                await channel.bindQueue(q.queue, exchange, event)
+            }
+
+            await channel.consume(q.queue, (msg) => void handleMessage(io, channel, msg, log))
+            log?.info(`Listening to ${exchange} on queue ${q.queue}`)
+        } catch (err: unknown) {
+            if (connection === conn) connection = null
+            await conn?.close().catch(() => undefined)
+            log?.warn(err, "RabbitMQ unavailable; retrying in 5s")
+            scheduleRetry()
         }
-         
-    })
-    
+    }
+
+    await connect()
+
     return {
         close: async () => {
-            await channel.close().catch(() => undefined)
-            await connect.close().catch(() => undefined)
+            closed = true
+            if (timer) {
+                clearTimeout(timer)
+                timer = null
+            }
+            await connection?.close().catch(() => undefined)
         }
     }
 }

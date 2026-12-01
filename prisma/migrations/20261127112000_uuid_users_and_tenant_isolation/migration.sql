@@ -1,3 +1,8 @@
+-- Pre-launch schema alignment for ODC Campus (`identity` UUIDs + multi-tenant isolation).
+-- This microservice has not been deployed yet; no production data exists.
+-- For existing local development databases with prior dummy integer rows, run:
+--   npx prisma migrate reset --config=prisma7.config.ts
+
 -- DropIndex
 DROP INDEX "topics_service_name_idx";
 
