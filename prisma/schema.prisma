@@ -43,3 +43,13 @@ model Message {
   @@index([topicId, id(sort: Desc)])
   @@map("messages")
 }
+
+model AuthRevocation {
+  kind      String   @db.VarChar(32)
+  targetId  String   @map("target_id") @db.Uuid
+  expiresAt DateTime @map("expires_at")
+
+  @@id([kind, targetId])
+  @@index([expiresAt])
+  @@map("auth_revocations")
+}

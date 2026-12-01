@@ -5,7 +5,18 @@ import assert from 'node:assert/strict';
 import amqp from 'amqplib';
 import jwt from 'jsonwebtoken';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
-import { createJwtVerifier } from '../services/auth.service.js';
+import {
+  clearRevocationsForTesting,
+  configureRevocationStoreForTesting,
+  createJwtVerifier,
+  getRevocationCacheStatsForTesting,
+  loadRevocations,
+  pruneExpiredRevocationCache,
+  revokeSession,
+  verifyJwtToken,
+  type RevocationKind,
+  type RevocationRecord,
+} from '../services/auth.service.js';
 import { startIdentityEventsConsumer } from '../events/identity-events.consumer.js';
 import type { ChatServer } from '../sockets/socket.handler.js';
 import { MessageService } from '../services/message.service.js';
@@ -450,6 +461,41 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
   });
 
   describe('IdentityEventsConsumer (RabbitMQ retry & reconnect)', () => {
+    const persisted = new Map<string, RevocationRecord>();
+    let failUpsert = false;
+    let blockUpsertPromise: Promise<void> | null = null;
+    let removeCalls = 0;
+
+    before(() => {
+      configureRevocationStoreForTesting({
+        async upsert(kind: RevocationKind, targetId: string, expiresAt: Date) {
+          if (blockUpsertPromise) await blockUpsertPromise;
+          if (failUpsert) throw new Error('DB_UNAVAILABLE');
+          persisted.set(`${kind}:${targetId}`, { kind, targetId, expiresAt });
+        },
+        async remove(kind: RevocationKind, targetId: string) {
+          removeCalls++;
+          persisted.delete(`${kind}:${targetId}`);
+        },
+        async loadActive(now: Date) {
+          for (const [key, row] of persisted.entries()) {
+            if (row.expiresAt <= now) persisted.delete(key);
+          }
+          return [...persisted.values()];
+        },
+        async clearAll() {
+          persisted.clear();
+        },
+      });
+    });
+
+    after(async () => {
+      failUpsert = false;
+      blockUpsertPromise = null;
+      await clearRevocationsForTesting();
+      configureRevocationStoreForTesting();
+    });
+
     it('retourne null quand RABBITMQ_URL est absent', async () => {
       const fakeIo = { fetchSockets: async () => [] } as unknown as ChatServer;
       const handle = await startIdentityEventsConsumer(fakeIo, undefined, '');
@@ -522,6 +568,15 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
       await new Promise((r) => setImmediate(r));
       assert.strictEqual(disconnected, true);
 
+      // Le sid révoqué doit désormais être rejeté par verifyJwtToken (même avec un JWT valide)
+      const revokedToken = jwt.sign(
+        { sub: USER_10, tid: TENANT_A, sid: sessionId, membership: 'ACADEMICIAN', token_use: 'access', client_id: 'dev' },
+        process.env.JWT_SECRET || 'dev-secret',
+      );
+      if (!process.env.JWT_JWKS_URL) {
+        assert.strictEqual(await verifyJwtToken(revokedToken), null);
+      }
+
       // Annulation du consumer (msg = null) -> relance une connexion
       (consumeHandler as (msg: any) => void)(null);
       t.mock.timers.tick(5000);
@@ -539,6 +594,287 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
       t.mock.timers.tick(5000);
       await new Promise((r) => setImmediate(r));
       assert.strictEqual(connectCalls, 5);
+
+      await handle.close();
+    });
+
+    it("maintient le blocage d'un utilisateur désactivé même après un événement membership ACADEMICIAN", async (t) => {
+      await clearRevocationsForTesting();
+      let disconnectedCount = 0;
+      const fakeIo = {
+        fetchSockets: async () => [
+          {
+            data: { userId: USER_10, tenantId: TENANT_A },
+            emit: () => undefined,
+            disconnect: () => {
+              disconnectedCount++;
+            },
+          },
+        ],
+      } as unknown as ChatServer;
+      let consumeHandler: ((msg: any) => void) | null = null;
+      let ackCalls = 0;
+      let nackRequeueCalls = 0;
+      let nackDropCalls = 0;
+
+      t.mock.method(amqp, 'connect', async () => ({
+        on: () => undefined,
+        createChannel: async () => ({
+          on: () => undefined,
+          assertExchange: async () => undefined,
+          assertQueue: async () => ({ queue: 'chat.identity-events' }),
+          bindQueue: async () => undefined,
+          consume: async (_q: string, handler: (msg: any) => void) => {
+            consumeHandler = handler;
+          },
+          ack: () => {
+            ackCalls++;
+          },
+          nack: (_msg: any, _allUpTo?: boolean, requeue?: boolean) => {
+            if (requeue) nackRequeueCalls++;
+            else nackDropCalls++;
+          },
+        }),
+        close: async () => undefined,
+      }) as any);
+
+      const handle = await startIdentityEventsConsumer(fakeIo, undefined, 'amqp://127.0.0.1:5672');
+      assert.ok(handle);
+      assert.ok(consumeHandler);
+
+      const hsSecret = 'unit-test-revocation-secret';
+      const verify = createJwtVerifier({
+        nodeEnv: 'development',
+        jwtSecret: hsSecret,
+        jwtIssuer: 'https://auth.odc.test',
+        jwtAudience: 'odc-services',
+      });
+      const signForUser = (userId: string) =>
+        jwt.sign(
+          { sub: userId, tid: TENANT_A, membership: 'ACADEMICIAN', token_use: 'access', client_id: 'dev' },
+          hsSecret,
+        );
+
+      const emitEvent = async (type: string, payload: Record<string, unknown>) => {
+        (consumeHandler as (msg: any) => void)({
+          content: Buffer.from(JSON.stringify({ type, payload })),
+          fields: { routingKey: type },
+        });
+        await new Promise((r) => setImmediate(r));
+      };
+
+      // -1. JSON valide mais non-objet (null / []) -> nack sans requeue, pas de crash
+      for (const raw of ['null', '[]']) {
+        (consumeHandler as (msg: any) => void)({
+          content: Buffer.from(raw),
+          fields: { routingKey: 'identity.user_disabled' },
+        });
+        await new Promise((r) => setImmediate(r));
+      }
+      assert.strictEqual(nackDropCalls, 2);
+      assert.strictEqual(ackCalls, 0);
+      assert.strictEqual(nackRequeueCalls, 0);
+
+      // 0. Échec de persistance -> déconnecte et bloque localement malgré l'erreur DB, mais nack(requeue=true)
+      const disabledToken = signForUser(USER_10);
+      failUpsert = true;
+      await emitEvent('identity.user_disabled', { user_id: USER_10 });
+      assert.strictEqual(disconnectedCount, 1);
+      assert.strictEqual(await verify(disabledToken), null);
+      assert.strictEqual(nackRequeueCalls, 1);
+      assert.strictEqual(ackCalls, 0);
+      failUpsert = false;
+
+      // 1. Re-livraison réussie puis membership ACADEMICIAN -> reste bloqué
+      await emitEvent('identity.user_disabled', { user_id: USER_10 });
+      assert.strictEqual(ackCalls, 1);
+      assert.strictEqual(await verify(disabledToken), null);
+
+      await emitEvent('identity.user_membership_changed', { user_id: USER_10, membership: 'ACADEMICIAN' });
+      assert.strictEqual(await verify(disabledToken), null);
+
+      // Simule un redémarrage (restauration depuis le store persistant)
+      await loadRevocations();
+      assert.strictEqual(await verify(disabledToken), null);
+
+      // 2. Utilisateur uniquement rétrogradé VISITOR puis promu ACADEMICIAN -> débloqué
+      const membershipToken = signForUser(USER_20);
+      await emitEvent('identity.user_membership_changed', { user_id: USER_20, membership: 'VISITOR' });
+      assert.strictEqual(await verify(membershipToken), null);
+
+      await emitEvent('identity.user_membership_changed', { user_id: USER_20, membership: 'ACADEMICIAN' });
+      assert.strictEqual((await verify(membershipToken))?.userId, USER_20);
+
+      await handle.close();
+    });
+
+    it('purge les révocations expirées sans qu’elles soient revérifiées', async () => {
+      await clearRevocationsForTesting();
+      const expiredSession = randomUUID();
+      const activeSession = randomUUID();
+
+      await revokeSession(expiredSession, 10);
+      await revokeSession(activeSession, 60_000);
+      assert.strictEqual(getRevocationCacheStatsForTesting().session, 2);
+
+      pruneExpiredRevocationCache(Date.now() + 50);
+      assert.strictEqual(getRevocationCacheStatsForTesting().session, 1);
+    });
+
+    it('sérialise les événements du même utilisateur pour éviter qu’un VISITOR lent n’écrase un ACADEMICIAN plus récent', async (t) => {
+      await clearRevocationsForTesting();
+      removeCalls = 0;
+      const fakeIo = { fetchSockets: async () => [] } as unknown as ChatServer;
+      let consumeHandler: ((msg: any) => void) | null = null;
+      let ackCalls = 0;
+
+      t.mock.method(amqp, 'connect', async () => ({
+        on: () => undefined,
+        createChannel: async () => ({
+          on: () => undefined,
+          assertExchange: async () => undefined,
+          assertQueue: async () => ({ queue: 'chat.identity-events' }),
+          bindQueue: async () => undefined,
+          consume: async (_q: string, handler: (msg: any) => void) => {
+            consumeHandler = handler;
+          },
+          ack: () => {
+            ackCalls++;
+          },
+          nack: () => undefined,
+        }),
+        close: async () => undefined,
+      }) as any);
+
+      const handle = await startIdentityEventsConsumer(fakeIo, undefined, 'amqp://127.0.0.1:5672');
+      assert.ok(handle);
+      assert.ok(consumeHandler);
+
+      let releaseVisitorWrite!: () => void;
+      blockUpsertPromise = new Promise<void>((resolve) => {
+        releaseVisitorWrite = resolve;
+      });
+
+      const dispatch = (type: string, payload: Record<string, unknown>) => {
+        (consumeHandler as (msg: any) => void)({
+          content: Buffer.from(JSON.stringify({ type, payload })),
+          fields: { routingKey: type },
+        });
+      };
+
+      // Déclenche VISITOR (bloqué sur l'écriture DB) puis ACADEMICIAN immédiatement après
+      dispatch('identity.user_membership_changed', { user_id: USER_20, membership: 'VISITOR' });
+      await new Promise((r) => setImmediate(r));
+      dispatch('identity.user_membership_changed', { user_id: USER_20, membership: 'ACADEMICIAN' });
+      await new Promise((r) => setImmediate(r));
+
+      // ACADEMICIAN doit attendre la fin de VISITOR avant de nettoyer
+      assert.strictEqual(removeCalls, 0);
+      assert.strictEqual(ackCalls, 0);
+
+      blockUpsertPromise = null;
+      releaseVisitorWrite();
+      await new Promise((r) => setTimeout(r, 20));
+
+      assert.strictEqual(removeCalls, 1);
+      assert.strictEqual(ackCalls, 2);
+
+      const verify = createJwtVerifier({
+        nodeEnv: 'development',
+        jwtSecret: 'unit-test-order-secret',
+        jwtIssuer: 'https://auth.odc.test',
+        jwtAudience: 'odc-services',
+      });
+      const token = jwt.sign(
+        { sub: USER_20, tid: TENANT_A, membership: 'ACADEMICIAN', token_use: 'access', client_id: 'dev' },
+        'unit-test-order-secret',
+      );
+      assert.strictEqual((await verify(token))?.userId, USER_20);
+
+      await handle.close();
+    });
+
+    it('révoque et déconnecte immédiatement une seconde session sans attendre une écriture lente de la première', async (t) => {
+      await clearRevocationsForTesting();
+      const sid1 = randomUUID().toLowerCase();
+      const sid2 = randomUUID().toLowerCase();
+      let sid2Disconnected = false;
+
+      const fakeIo = {
+        fetchSockets: async () => [
+          {
+            data: { userId: USER_20, tenantId: TENANT_A, sessionId: sid2 },
+            emit: () => undefined,
+            disconnect: () => {
+              sid2Disconnected = true;
+            },
+          },
+        ],
+      } as unknown as ChatServer;
+      let consumeHandler: ((msg: any) => void) | null = null;
+      let ackCalls = 0;
+
+      t.mock.method(amqp, 'connect', async () => ({
+        on: () => undefined,
+        createChannel: async () => ({
+          on: () => undefined,
+          assertExchange: async () => undefined,
+          assertQueue: async () => ({ queue: 'chat.identity-events' }),
+          bindQueue: async () => undefined,
+          consume: async (_q: string, handler: (msg: any) => void) => {
+            consumeHandler = handler;
+          },
+          ack: () => {
+            ackCalls++;
+          },
+          nack: () => undefined,
+        }),
+        close: async () => undefined,
+      }) as any);
+
+      const handle = await startIdentityEventsConsumer(fakeIo, undefined, 'amqp://127.0.0.1:5672');
+      assert.ok(handle);
+      assert.ok(consumeHandler);
+
+      let releaseFirstWrite!: () => void;
+      blockUpsertPromise = new Promise<void>((resolve) => {
+        releaseFirstWrite = resolve;
+      });
+
+      const dispatch = (payload: Record<string, unknown>) => {
+        (consumeHandler as (msg: any) => void)({
+          content: Buffer.from(JSON.stringify({ type: 'identity.session_revoked', payload })),
+          fields: { routingKey: 'identity.session_revoked' },
+        });
+      };
+
+      // Session 1 est bloquée sur son écriture DB, puis Session 2 du même user arrive
+      dispatch({ session_id: sid1, user_id: USER_20 });
+      await new Promise((r) => setImmediate(r));
+      blockUpsertPromise = null;
+
+      dispatch({ session_id: sid2, user_id: USER_20 });
+      await new Promise((r) => setImmediate(r));
+
+      // Session 2 doit déjà être bloquée localement, déconnectée et acquittée avant la fin de Session 1
+      assert.strictEqual(sid2Disconnected, true);
+      assert.strictEqual(ackCalls, 1);
+
+      const verify = createJwtVerifier({
+        nodeEnv: 'development',
+        jwtSecret: 'unit-test-parallel-session-secret',
+        jwtIssuer: 'https://auth.odc.test',
+        jwtAudience: 'odc-services',
+      });
+      const sid2Token = jwt.sign(
+        { sub: USER_20, tid: TENANT_A, sid: sid2, membership: 'ACADEMICIAN', token_use: 'access', client_id: 'dev' },
+        'unit-test-parallel-session-secret',
+      );
+      assert.strictEqual(await verify(sid2Token), null);
+
+      releaseFirstWrite();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.strictEqual(ackCalls, 2);
 
       await handle.close();
     });

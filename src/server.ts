@@ -15,6 +15,7 @@ import { socketAuthMiddleware } from "./sockets/socket.auth.js";
 import { emitMessageDeleted, evictUserFromTopic, registerChathandlers, type ChatServer } from "./sockets/socket.handler.js";
 import { topicService } from "./services/topic.service.js";
 import { messageService } from "./services/message.service.js";
+import { loadRevocations } from "./services/auth.service.js";
 import { startIdentityEventsConsumer } from "./events/identity-events.consumer.js";
 
 function toCorsOriginList(origins: readonly string[]): (string | RegExp)[] {
@@ -44,6 +45,9 @@ export async function buildServer(options: { logger?: boolean; basePath?: string
     if (!fs.existsSync(publicDir)) {
         fs.mkdirSync(publicDir, { recursive: true });
     }
+
+    // Restaure les révocations actives depuis PostgreSQL avant d'accepter des requêtes
+    await loadRevocations();
 
     await fastify.register(fastifyCors, {
         origin: corsOrigins,
