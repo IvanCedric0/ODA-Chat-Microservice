@@ -1,0 +1,10 @@
+node_modules
+client/node_modules
+dist
+public
+src/generated
+.git
+.env
+.env.*
+!.env.example
+my-guide

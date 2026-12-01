@@ -15,6 +15,7 @@ import { socketAuthMiddleware } from "./sockets/socket.auth.js";
 import { emitMessageDeleted, evictUserFromTopic, registerChathandlers, type ChatServer } from "./sockets/socket.handler.js";
 import { topicService } from "./services/topic.service.js";
 import { messageService } from "./services/message.service.js";
+import { startIdentityEventsConsumer } from "./events/identity-events.consumer.js";
 
 function toCorsOriginList(origins: readonly string[]): (string | RegExp)[] {
     return origins.map((origin) => {
@@ -24,11 +25,14 @@ function toCorsOriginList(origins: readonly string[]): (string | RegExp)[] {
     });
 }
 
-export async function buildServer(options: { logger?: boolean } = {}) {
+export async function buildServer(options: { logger?: boolean; basePath?: string } = {}) {
     const fastify = Fastify({
         logger: options.logger ?? true,
     });
 
+    const rawBase = options.basePath ?? env.basePath;
+    const trimmedBase = rawBase.trim().replace(/\/+$/, "");
+    const base = !trimmedBase || trimmedBase === "/" ? "" : (trimmedBase.startsWith("/") ? trimmedBase : `/${trimmedBase}`);
     const corsOrigins = toCorsOriginList(env.allowedOrigins);
     const frameAncestors = ["'self'", ...env.allowedOrigins].join(" ");
     const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -52,6 +56,7 @@ export async function buildServer(options: { logger?: boolean } = {}) {
                 title: "Chat Microservice",
                 version: "1.0.0",
             },
+            servers: [{ url: base || "/" }],
             components: {
                 securitySchemes: {
                     bearerAuth: {
@@ -69,11 +74,13 @@ export async function buildServer(options: { logger?: boolean } = {}) {
         },
     });
 
-    await fastify.register(fastifySwaggerUi, { routePrefix: "/docs" });
+    await fastify.register(fastifySwaggerUi, { routePrefix: `${base}/docs` });
 
     // Protection contre le Clickjacking sur le widget /embed/
+    const embedPrefix = `${base}/embed`;
     fastify.addHook("onSend", async (request, reply, payload) => {
-        if (request.url.startsWith("/embed")) {
+        const pathname = request.url.split("?")[0] ?? request.url;
+        if (pathname === embedPrefix || pathname.startsWith(`${embedPrefix}/`)) {
             reply.header("Content-Security-Policy", `frame-ancestors ${frameAncestors}`);
         }
         return payload;
@@ -81,14 +88,20 @@ export async function buildServer(options: { logger?: boolean } = {}) {
 
     await fastify.register(fastifyStatic, {
         root: publicDir,
-        prefix: "/embed/",
+        prefix: `${base}/embed/`,
     });
 
-    await fastify.register(healthRoutes);
-    await fastify.register(topicRoutes, { prefix: "/api/v1/topics" });
-    await fastify.register(messageRoutes, { prefix: "/api/v1" });
+    if (base) {
+        await fastify.register(healthRoutes, { prefix: base });
+        await fastify.register(healthRoutes, { hideFromDocs: true });
+    } else {
+        await fastify.register(healthRoutes);
+    }
+    await fastify.register(topicRoutes, { prefix: `${base}/api/v1/topics` });
+    await fastify.register(messageRoutes, { prefix: `${base}/api/v1` });
 
     const io: ChatServer = new Server(fastify.server, {
+        path: `${base}/socket.io`,
         cors: {
             origin: corsOrigins,
             credentials: true,
@@ -98,6 +111,8 @@ export async function buildServer(options: { logger?: boolean } = {}) {
     io.use(socketAuthMiddleware);
     registerChathandlers(io);
 
+    const identityConsumer = await startIdentityEventsConsumer(io, fastify.log);
+
     topicService.onParticipantRemoved = (topicId, userId) =>
         evictUserFromTopic(io, topicId, userId);
     messageService.onMessageDeleted = (topicId, messageId) =>
@@ -106,6 +121,7 @@ export async function buildServer(options: { logger?: boolean } = {}) {
     fastify.addHook("onClose", async () => {
         topicService.onParticipantRemoved = undefined;
         messageService.onMessageDeleted = undefined;
+        await identityConsumer?.close()
         await io.close();
     });
 
