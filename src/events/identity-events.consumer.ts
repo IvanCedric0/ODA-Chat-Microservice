@@ -1,6 +1,12 @@
 import amqp, { type Channel, type ChannelModel, type ConsumeMessage } from "amqplib";
 import { env } from "../config/env.js";
-import { clearUserRevocation, isUuid, revokeSession, revokeUser } from "../services/auth.service.js";
+import {
+    clearUserMembershipRevocation,
+    isUuid,
+    revokeSession,
+    revokeUser,
+    revokeUserMembership,
+} from "../services/auth.service.js";
 import type { ChatServer } from "../sockets/socket.handler.js";
 
 interface IdentityEventEnvelope {
@@ -21,7 +27,7 @@ const RETRY_DELAY_MS = 5000
 async function handleSessionRevoked(io: ChatServer, payload: Record<string, unknown>) {
     if (!isUuid(payload.session_id)) return
     const revokedSessionId = payload.session_id.toLowerCase()
-    revokeSession(revokedSessionId)
+    await revokeSession(revokedSessionId)
 
     const sockets = await io.fetchSockets()
     for (const socket of sockets) {
@@ -49,7 +55,7 @@ async function disconnectUserSocket(io: ChatServer, userId: string, code: string
 async function handleUserDisabled(io: ChatServer, payload: Record<string, unknown>) {
     if (!isUuid(payload.user_id)) return
     const userId = payload.user_id.toLowerCase()
-    revokeUser(userId)
+    await revokeUser(userId)
     await disconnectUserSocket(io, userId, "USER_DISABLED", "Vous avez été déconnecté")
 }
 
@@ -57,11 +63,11 @@ async function handleMembershipChanged(io: ChatServer, payload: Record<string, u
     if (!isUuid(payload.user_id)) return
     const userId = payload.user_id.toLowerCase()
     if (payload.membership === 'ACADEMICIAN') {
-        clearUserRevocation(userId)
+        await clearUserMembershipRevocation(userId)
         return
     }
     if (payload.membership !== 'VISITOR') return
-    revokeUser(userId)
+    await revokeUserMembership(userId)
     await disconnectUserSocket(io, userId, "USER_MEMBERSHIP_CHANGED", "Vous n'avez plus accès au salon")
 }
 

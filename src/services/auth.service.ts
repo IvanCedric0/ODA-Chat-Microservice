@@ -1,5 +1,6 @@
 import  jwt  from "jsonwebtoken";
 import { env } from "../config/env.js";
+import { prisma } from "../config/prisma.js";
 import { timingSafeEqual } from "node:crypto";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { AuthenticatedUser } from "../../shared/contracts.js";
@@ -44,12 +45,100 @@ export function configureAuthForTesting(overrides?: Partial<AuthVerifierConfig>)
     jwks = buildRemoteJwks(activeConfig.jwtJwksUrl, activeConfig.jwksCooldownMs);
 }
 
-const DEFAULT_REVOCATION_TTL_MS = 15 * 60_000;
-const revokedSessions = new Map<string, number>();
-const revokedUsers = new Map<string, number>();
+export type RevocationKind = 'session' | 'disabled_user' | 'membership';
 
-function markRevoked(store: Map<string, number>, id: string, ttlMs = DEFAULT_REVOCATION_TTL_MS): void {
-    store.set(id.toLowerCase(), Date.now() + ttlMs);
+export interface RevocationRecord {
+    kind: RevocationKind;
+    targetId: string;
+    expiresAt: Date;
+}
+
+export interface RevocationStore {
+    upsert: (kind: RevocationKind, targetId: string, expiresAt: Date) => Promise<void>;
+    remove: (kind: RevocationKind, targetId: string) => Promise<void>;
+    loadActive: (now: Date) => Promise<RevocationRecord[]>;
+    pruneExpired?: (now: Date) => Promise<void>;
+    clearAll: () => Promise<void>;
+}
+
+const DEFAULT_REVOCATION_TTL_MS = 15 * 60_000;
+const REVOCATION_PRUNE_INTERVAL_MS = 60_000;
+const revokedSessions = new Map<string, number>();
+const disabledUsers = new Map<string, number>();
+const revokedMemberships = new Map<string, number>();
+
+const REVOCATION_CACHES: Record<RevocationKind, Map<string, number>> = {
+    session: revokedSessions,
+    disabled_user: disabledUsers,
+    membership: revokedMemberships,
+};
+
+let lastCachePruneAt = Date.now();
+let lastDbPruneAt = Date.now();
+
+export function pruneExpiredRevocationCache(now = Date.now()): void {
+    for (const cache of Object.values(REVOCATION_CACHES)) {
+        for (const [key, expiresAt] of cache.entries()) {
+            if (now >= expiresAt) {
+                cache.delete(key);
+            }
+        }
+    }
+    lastCachePruneAt = now;
+}
+
+const cachePruneTimer = setInterval(() => {
+    pruneExpiredRevocationCache();
+}, REVOCATION_PRUNE_INTERVAL_MS);
+cachePruneTimer.unref?.();
+
+const prismaRevocationStore: RevocationStore = {
+    async upsert(kind, targetId, expiresAt) {
+        await prisma.authRevocation.upsert({
+            where: { kind_targetId: { kind, targetId } },
+            create: { kind, targetId, expiresAt },
+            update: { expiresAt },
+        });
+    },
+    async remove(kind, targetId) {
+        await prisma.authRevocation.deleteMany({
+            where: { kind, targetId },
+        });
+    },
+    async loadActive(now) {
+        await prisma.authRevocation.deleteMany({
+            where: { expiresAt: { lte: now } },
+        });
+        const rows = await prisma.authRevocation.findMany({
+            where: { expiresAt: { gt: now } },
+        });
+        return rows.filter(
+            (row): row is RevocationRecord =>
+                row.kind === 'session' || row.kind === 'disabled_user' || row.kind === 'membership',
+        );
+    },
+    async pruneExpired(now) {
+        await prisma.authRevocation.deleteMany({
+            where: { expiresAt: { lte: now } },
+        });
+    },
+    async clearAll() {
+        await prisma.authRevocation.deleteMany();
+    },
+};
+
+let revocationStore: RevocationStore = prismaRevocationStore;
+
+export function configureRevocationStoreForTesting(store?: RevocationStore): void {
+    revocationStore = store ?? prismaRevocationStore;
+}
+
+export function getRevocationCacheStatsForTesting(): Record<RevocationKind, number> {
+    return {
+        session: revokedSessions.size,
+        disabled_user: disabledUsers.size,
+        membership: revokedMemberships.size,
+    };
 }
 
 function isRevoked(store: Map<string, number>, id?: string): boolean {
@@ -57,20 +146,64 @@ function isRevoked(store: Map<string, number>, id?: string): boolean {
     const key = id.toLowerCase();
     const expiresAt = store.get(key);
     if (expiresAt === undefined) return false;
-    if (Date.now() > expiresAt) {
+    if (Date.now() >= expiresAt) {
         store.delete(key);
         return false;
     }
     return true;
 }
 
-export const revokeSession = (sessionId: string, ttlMs?: number) => markRevoked(revokedSessions, sessionId, ttlMs);
-export const revokeUser = (userId: string, ttlMs?: number) => markRevoked(revokedUsers, userId, ttlMs);
-export const clearUserRevocation = (userId: string) => revokedUsers.delete(userId.toLowerCase());
-export const clearRevocationsForTesting = () => {
-    revokedSessions.clear();
-    revokedUsers.clear();
-};
+async function persistRevocation(
+    kind: RevocationKind,
+    id: string,
+    ttlMs = DEFAULT_REVOCATION_TTL_MS,
+): Promise<void> {
+    const now = Date.now();
+    if (now - lastCachePruneAt >= REVOCATION_PRUNE_INTERVAL_MS) {
+        pruneExpiredRevocationCache(now);
+    }
+    if (now - lastDbPruneAt >= REVOCATION_PRUNE_INTERVAL_MS && revocationStore.pruneExpired) {
+        await revocationStore.pruneExpired(new Date(now));
+        lastDbPruneAt = now;
+    }
+
+    const targetId = id.toLowerCase();
+    const expiresAt = new Date(now + ttlMs);
+    await revocationStore.upsert(kind, targetId, expiresAt);
+    REVOCATION_CACHES[kind].set(targetId, expiresAt.getTime());
+}
+
+export const revokeSession = (sessionId: string, ttlMs?: number) =>
+    persistRevocation('session', sessionId, ttlMs);
+export const revokeUser = (userId: string, ttlMs?: number) =>
+    persistRevocation('disabled_user', userId, ttlMs);
+export const revokeUserMembership = (userId: string, ttlMs?: number) =>
+    persistRevocation('membership', userId, ttlMs);
+
+export async function clearUserMembershipRevocation(userId: string): Promise<void> {
+    const targetId = userId.toLowerCase();
+    await revocationStore.remove('membership', targetId);
+    revokedMemberships.delete(targetId);
+}
+
+export function clearRevocationCacheForTesting(): void {
+    for (const cache of Object.values(REVOCATION_CACHES)) {
+        cache.clear();
+    }
+}
+
+export async function loadRevocations(): Promise<void> {
+    const active = await revocationStore.loadActive(new Date());
+    clearRevocationCacheForTesting();
+    for (const row of active) {
+        REVOCATION_CACHES[row.kind].set(row.targetId.toLowerCase(), row.expiresAt.getTime());
+    }
+}
+
+export async function clearRevocationsForTesting(): Promise<void> {
+    clearRevocationCacheForTesting();
+    await revocationStore.clearAll();
+}
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -113,7 +246,11 @@ function extractIdentityUser(payload: Record<string, unknown>): AuthenticatedUse
     const userId = payload.sub.toLowerCase();
     const sessionId = isUuid(payload.sid) ? payload.sid.toLowerCase() : undefined;
 
-    if (isRevoked(revokedSessions, sessionId) || isRevoked(revokedUsers, userId)) {
+    if (
+        isRevoked(revokedSessions, sessionId) ||
+        isRevoked(disabledUsers, userId) ||
+        isRevoked(revokedMemberships, userId)
+    ) {
         throw new Error('UNAUTHORIZED_REVOKED');
     }
 
