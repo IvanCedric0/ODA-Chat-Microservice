@@ -44,6 +44,34 @@ export function configureAuthForTesting(overrides?: Partial<AuthVerifierConfig>)
     jwks = buildRemoteJwks(activeConfig.jwtJwksUrl, activeConfig.jwksCooldownMs);
 }
 
+const DEFAULT_REVOCATION_TTL_MS = 15 * 60_000;
+const revokedSessions = new Map<string, number>();
+const revokedUsers = new Map<string, number>();
+
+function markRevoked(store: Map<string, number>, id: string, ttlMs = DEFAULT_REVOCATION_TTL_MS): void {
+    store.set(id.toLowerCase(), Date.now() + ttlMs);
+}
+
+function isRevoked(store: Map<string, number>, id?: string): boolean {
+    if (!id) return false;
+    const key = id.toLowerCase();
+    const expiresAt = store.get(key);
+    if (expiresAt === undefined) return false;
+    if (Date.now() > expiresAt) {
+        store.delete(key);
+        return false;
+    }
+    return true;
+}
+
+export const revokeSession = (sessionId: string, ttlMs?: number) => markRevoked(revokedSessions, sessionId, ttlMs);
+export const revokeUser = (userId: string, ttlMs?: number) => markRevoked(revokedUsers, userId, ttlMs);
+export const clearUserRevocation = (userId: string) => revokedUsers.delete(userId.toLowerCase());
+export const clearRevocationsForTesting = () => {
+    revokedSessions.clear();
+    revokedUsers.clear();
+};
+
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isUuid(value: unknown): value is string {
@@ -82,11 +110,18 @@ function extractIdentityUser(payload: Record<string, unknown>): AuthenticatedUse
         throw new Error('UNAUTHORIZED_INVALID_CLAIMS');
     }
 
+    const userId = payload.sub.toLowerCase();
+    const sessionId = isUuid(payload.sid) ? payload.sid.toLowerCase() : undefined;
+
+    if (isRevoked(revokedSessions, sessionId) || isRevoked(revokedUsers, userId)) {
+        throw new Error('UNAUTHORIZED_REVOKED');
+    }
+
     return {
-        userId: payload.sub.toLowerCase(),
+        userId,
         tenantId: payload.tid.toLowerCase(),
         ...(typeof payload.tenant === 'string' ? { tenantSlug: payload.tenant } : {}),
-        ...(isUuid(payload.sid) ? { sessionId: payload.sid.toLowerCase() } : {}),
+        ...(sessionId ? { sessionId } : {}),
         roles: Array.isArray(payload.roles) ? payload.roles.map(String) : [],
         perms: Array.isArray(payload.perms) ? payload.perms.map(String) : [],
         ...(typeof payload.membership === 'string' ? { membership: payload.membership } : {}),

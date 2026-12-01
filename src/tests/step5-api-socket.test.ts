@@ -10,7 +10,7 @@ import { io as createClient, type Socket } from 'socket.io-client';
 import { buildServer } from '../server.js';
 import { env } from '../config/env.js';
 import { prisma } from '../config/prisma.js';
-import { configureAuthForTesting } from '../services/auth.service.js';
+import { clearRevocationsForTesting, configureAuthForTesting, revokeSession } from '../services/auth.service.js';
 import { mergeHistoryAndBuffer } from '../sockets/socket.handler.js';
 import type {
   ClientToServerEvents,
@@ -257,6 +257,7 @@ describe('Étape 5 : Tests d\'Intégration API REST & Socket.io', () => {
         await new Promise<void>((resolve, reject) => jwksServer.close((err) => (err ? reject(err) : resolve())));
       }
       configureAuthForTesting();
+      clearRevocationsForTesting();
       if (createdIndexFixture && fs.existsSync(embedIndexPath)) {
         fs.unlinkSync(embedIndexPath);
       }
@@ -375,6 +376,18 @@ describe('Étape 5 : Tests d\'Intégration API REST & Socket.io', () => {
 
       const visitorToken = await signTestJwt(VISITOR_USER, TENANT_A, { membership: 'VISITOR' });
       await assert.rejects(() => connectSocket(baseUrl, visitorToken), /Forbidden: VISITOR/i);
+
+      const sid = randomUUID();
+      const revokedToken = await signTestJwt(USER_101, TENANT_A, { sid });
+      revokeSession(sid);
+      await assert.rejects(() => connectSocket(baseUrl, revokedToken), /Invalid token/i);
+
+      const revokedRest = await serverContext.fastify.inject({
+        method: 'GET',
+        url: `/api/v1/topics/${createdTopicId}/messages`,
+        headers: { authorization: `Bearer ${revokedToken}` },
+      });
+      assert.strictEqual(revokedRest.statusCode, 401);
     });
 
     it('Socket.io doit refuser join_topic pour un non-membre ou cross-tenant et gérer les payloads invalides sans crash', async () => {

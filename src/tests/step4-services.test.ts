@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import amqp from 'amqplib';
 import jwt from 'jsonwebtoken';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
-import { createJwtVerifier } from '../services/auth.service.js';
+import { clearRevocationsForTesting, createJwtVerifier, verifyJwtToken } from '../services/auth.service.js';
 import { startIdentityEventsConsumer } from '../events/identity-events.consumer.js';
 import type { ChatServer } from '../sockets/socket.handler.js';
 import { MessageService } from '../services/message.service.js';
@@ -450,6 +450,10 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
   });
 
   describe('IdentityEventsConsumer (RabbitMQ retry & reconnect)', () => {
+    after(() => {
+      clearRevocationsForTesting();
+    });
+
     it('retourne null quand RABBITMQ_URL est absent', async () => {
       const fakeIo = { fetchSockets: async () => [] } as unknown as ChatServer;
       const handle = await startIdentityEventsConsumer(fakeIo, undefined, '');
@@ -521,6 +525,15 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
       });
       await new Promise((r) => setImmediate(r));
       assert.strictEqual(disconnected, true);
+
+      // Le sid révoqué doit désormais être rejeté par verifyJwtToken (même avec un JWT valide)
+      const revokedToken = jwt.sign(
+        { sub: USER_10, tid: TENANT_A, sid: sessionId, membership: 'ACADEMICIAN', token_use: 'access', client_id: 'dev' },
+        process.env.JWT_SECRET || 'dev-secret',
+      );
+      if (!process.env.JWT_JWKS_URL) {
+        assert.strictEqual(await verifyJwtToken(revokedToken), null);
+      }
 
       // Annulation du consumer (msg = null) -> relance une connexion
       (consumeHandler as (msg: any) => void)(null);

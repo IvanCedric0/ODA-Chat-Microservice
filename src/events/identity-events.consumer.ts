@@ -1,6 +1,6 @@
 import amqp, { type Channel, type ChannelModel, type ConsumeMessage } from "amqplib";
 import { env } from "../config/env.js";
-import { isUuid } from "../services/auth.service.js";
+import { clearUserRevocation, isUuid, revokeSession, revokeUser } from "../services/auth.service.js";
 import type { ChatServer } from "../sockets/socket.handler.js";
 
 interface IdentityEventEnvelope {
@@ -21,6 +21,7 @@ const RETRY_DELAY_MS = 5000
 async function handleSessionRevoked(io: ChatServer, payload: Record<string, unknown>) {
     if (!isUuid(payload.session_id)) return
     const revokedSessionId = payload.session_id.toLowerCase()
+    revokeSession(revokedSessionId)
 
     const sockets = await io.fetchSockets()
     for (const socket of sockets) {
@@ -47,12 +48,21 @@ async function disconnectUserSocket(io: ChatServer, userId: string, code: string
 
 async function handleUserDisabled(io: ChatServer, payload: Record<string, unknown>) {
     if (!isUuid(payload.user_id)) return
-    await disconnectUserSocket(io, payload.user_id.toLowerCase(), "USER_DISABLED", "Vous avez été déconnecté")
+    const userId = payload.user_id.toLowerCase()
+    revokeUser(userId)
+    await disconnectUserSocket(io, userId, "USER_DISABLED", "Vous avez été déconnecté")
 }
 
 async function handleMembershipChanged(io: ChatServer, payload: Record<string, unknown>) {
-    if (!isUuid(payload.user_id) || payload.membership !== 'VISITOR') return
-    await disconnectUserSocket(io, payload.user_id.toLowerCase(), "USER_MEMBERSHIP_CHANGED", "Vous n'avez plus accès au salon")
+    if (!isUuid(payload.user_id)) return
+    const userId = payload.user_id.toLowerCase()
+    if (payload.membership === 'ACADEMICIAN') {
+        clearUserRevocation(userId)
+        return
+    }
+    if (payload.membership !== 'VISITOR') return
+    revokeUser(userId)
+    await disconnectUserSocket(io, userId, "USER_MEMBERSHIP_CHANGED", "Vous n'avez plus accès au salon")
 }
 
 async function handleMessage(io: ChatServer, channel: Channel, msg: ConsumeMessage, log?: ConsumerLogger) {
