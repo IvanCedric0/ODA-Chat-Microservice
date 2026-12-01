@@ -81,8 +81,8 @@ window.addEventListener('message', (event) => {
     if (
       !Number.isInteger(topicId)
       || topicId <= 0
-      || !Number.isInteger(userId)
-      || userId <= 0
+      || typeof userId !== 'string' 
+      || !userId.trim()
     ) {
       return;
     }
@@ -102,8 +102,8 @@ presenceChannel?.addEventListener('message', ({ data }) => {
     || !Number.isInteger(data.topicId)
     || data.topicId <= 0
     || !data.user
-    || !Number.isInteger(data.user.id)
-    || data.user.id <= 0
+    || typeof data.user.id !== 'string' 
+    || !data.user.id.trim() 
     || typeof data.user.name !== 'string'
   ) {
     return;
@@ -128,7 +128,7 @@ form.addEventListener('submit', (event) => {
   }
 
   try {
-    onlineUsers = rleadOnineUsers();
+    onlineUsers = readOnlineUsers();
   } catch (error) {
     setStatus(error.message);
     return;
@@ -139,7 +139,7 @@ form.addEventListener('submit', (event) => {
   widgetReady = false;
   updatePresenceButton.disabled = true;
   frameWrap.hidden = false;
-  frame.src = `${window.location.origin}/embed/?topicId=${encodeURIComponent(topicId)}`;
+  frame.src = `${window.location.origin}${import.meta.env.BASE_URL}?topicId=${encodeURIComponent(topicId)}`;
   setStatus('Chargement du widget...');
 });
 

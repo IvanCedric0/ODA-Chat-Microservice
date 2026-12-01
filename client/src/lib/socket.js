@@ -7,9 +7,10 @@ import { io } from 'socket.io-client';
  *   import('../../../shared/contracts').ClientToServerEvents
  * >}
  */
-
+const socketPath = import.meta.env?.VITE_SOCKET_PATH || '/socket.io';
 export function createChatSocket(token, topicId) {
   return io({
+    path: socketPath,
     auth: { token, topicId },
     autoConnect: false,
   });
@@ -20,7 +21,7 @@ export const sendChatMessage = (socket, content, topicId, senderId) => {
     return Promise.resolve({ ok: false, error: 'Vous êtes déconnecté.' });
   }
 
-  if (!Number.isInteger(topicId) || !Number.isInteger(senderId)) {
+  if (!Number.isInteger(topicId) || typeof senderId !== 'string' || !senderId.trim()) {
     return Promise.resolve({ ok: false, error: "Impossible de confirmer l'envoi du message." });
   }
 
@@ -38,7 +39,7 @@ export const sendChatMessage = (socket, content, topicId, senderId) => {
     const onMessage = (message) => {
       if (
         message.topicId === topicId
-        && message.senderId === senderId
+        && message.senderId === senderId.trim().toLowerCase()
         && message.content === content
       ) {
         finish({ ok: true });

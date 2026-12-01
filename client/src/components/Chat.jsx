@@ -31,6 +31,7 @@ const sortMessagesByTimestamp = (messages) => (
 const allowedParentOrigins = parseAllowedParentOrigins(
   import.meta.env.VITE_CHAT_PARENT_ORIGINS || '',
 );
+const apiBasePath = (import.meta.env.VITE_API_BASE_PATH || '').replace(/\/+$/, '')
 
 const decodePayload = (jwt) => {
   try {
@@ -53,7 +54,8 @@ const Chat = () => {
   const [authToken, setAuthToken] = useState(null);
   const authTokenRef = useRef(null);
   const authPayload = authToken ? decodePayload(authToken) : {};
-  const authUserId = Number(authPayload.sub ?? authPayload.userId);
+  const rawUserId = authPayload.sub ?? authPayload.userId
+  const authUserId = typeof rawUserId === 'string' && rawUserId.trim() ? rawUserId.trim().toLowerCase() : '';
 
   const [topicInfo, setTopicInfo] = useState(null);
   const [onlineUsersWidth, setOnlineUsersWidth] = useState(280);
@@ -154,7 +156,7 @@ const Chat = () => {
     if (
       window.parent !== window
       && hostOriginRef.current
-      && Number.isInteger(authUserId)
+      && Boolean(authUserId)
     ) {
       window.parent.postMessage(
         { type, topicId: initialTopicId, userId: authUserId },
@@ -279,7 +281,7 @@ const Chat = () => {
 
       try {
         const query = createHistoryQuery(HISTORY_PAGE_SIZE, beforeId);
-        const response = await fetch(`/api/v1/topics/${topicId}/messages?${query}`, {
+        const response = await fetch(`${apiBasePath}/api/v1/topics/${topicId}/messages?${query}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!response.ok) {
@@ -350,8 +352,16 @@ const Chat = () => {
       setConnectionError('');
       notifyHostPresence('CHAT_JOIN');
     });
-    socket.on('error_event', ({ message }) => {
-      if (!isMounted || !isJoiningRoomRef.current) return;
+    socket.on('error_event', ({code , message }) => {
+      if (!isMounted ) return;
+      const isRevokedOrRemoved = [
+        'SESSION_REVOKED',
+        'USER_DISABLED',
+        'USER_MEMBERSHIP_CHANGED',
+        'REMOVED_FROM_TOPIC',
+      ].includes(code)
+
+      if(!isRevokedOrRemoved && !isJoiningRoomRef.current) return
 
       isJoiningRoomRef.current = false;
       setConnectionError(message || 'Impossible de rejoindre le salon.');
@@ -559,10 +569,16 @@ const Chat = () => {
   };
 
   const isConnected = connectionState === 'connected';
-  const currentUser = Number.isInteger(authUserId)
-    ? onlineUsers.find((user) => user.id === authUserId)
-      || { id: authUserId, name: `Utilisateur ${authUserId}` }
-    : null;
+
+  const authUserName = typeof authPayload.name === 'string' && authPayload.name.trim()
+  ? authPayload.name.trim()
+  : '';
+  
+  const currentUser = authUserId
+  ? onlineUsers.find((user) => user.id === authUserId)
+    || { id: authUserId, name: authUserName || `Utilisateur ${authUserId.slice(0, 8)}` }
+  : null;
+ 
   const connectionLabel = {
     connecting: 'Connexion...',
     connected: 'Connecté',

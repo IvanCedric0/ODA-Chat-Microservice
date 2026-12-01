@@ -60,15 +60,16 @@ export const getTrustedOnlineUsers = (event, allowedOrigins, parentWindow) => {
   for (const user of event.data.users) {
     if (
       !user
-      || !Number.isInteger(user.id)
-      || user.id <= 0
+      || typeof user.id  !== 'string' 
+      || !user.id.trim()
       || typeof user.name !== 'string'
       || !user.name.trim()
       || user.name.trim().length > 100
     ) {
       return null;
     }
-    users.set(user.id, { id: user.id, name: user.name.trim() });
+    const id = user.id.trim().toLowerCase()
+    users.set(id, { id: id, name: user.name.trim() });
   }
   return Array.from(users.values());
 };
