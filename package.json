@@ -6,8 +6,8 @@
   "scripts": {
     "test": "tsx --test src/tests/*.test.ts",
     "dev": "tsx watch src/server.ts",
-    "build": "tsc && npm --prefix client run build",
-    "start": "node dist/server.js"
+    "build": "tsc --rootDir . && npm --prefix client run build",
+    "start": "node dist/src/server.js"
   },
   "keywords": [],
   "author": "",

@@ -17,7 +17,7 @@ type ChatSocketServer = Server<
 
 type SocketMessageService = Pick<
     MessageService,
-    "getTopicMessages" | "postMessage" | "deleteMessage"
+    "verifyUserTopicParticipation" | "getTopicMessages" | "postMessage" | "deleteMessage"
 >;
 
 const errorMessages: Record<string, string> = {
@@ -95,6 +95,7 @@ export function attachChatSocketServer(
             const room = `topic_${topicId}`;
 
             try {
+                await messages.verifyUserTopicParticipation(socket.data.userId, topicId);
                 await socket.join(room);
                 const history = await messages.getTopicMessages(topicId, socket.data.userId, 50);
                 socket.emit("room_joined", { topicId, history });

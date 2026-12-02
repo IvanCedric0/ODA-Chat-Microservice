@@ -38,6 +38,20 @@ function waitForMessage(client: ChatSocketClient): Promise<MessageDTO> {
     return new Promise((resolve) => client.once("new_message", resolve));
 }
 
+function expectNoMessage(client: ChatSocketClient, timeoutMs = 50): Promise<void> {
+    return new Promise((resolve, reject) => {
+        const onMessage = () => {
+            clearTimeout(timeout);
+            reject(new Error("Unexpected new_message event"));
+        };
+        const timeout = setTimeout(() => {
+            client.off("new_message", onMessage);
+            resolve();
+        }, timeoutMs);
+        client.once("new_message", onMessage);
+    });
+}
+
 function waitForDeletion(client: ChatSocketClient): Promise<{ topicId: number; messageId: number }> {
     return new Promise((resolve) => client.once("message_deleted", resolve));
 }
@@ -50,8 +64,28 @@ test("Socket.IO authenticates users, joins authorized topics, and relays message
     const server = createServer();
     const storedMessages = new Map<number, MessageDTO>();
     let deleteCall: { messageId: number; userId: number; topicId: number | undefined } | undefined;
+    let markNonParticipantCheckStarted = () => {};
+    const nonParticipantCheckStarted = new Promise<void>((resolve) => {
+        markNonParticipantCheckStarted = resolve;
+    });
+    let rejectNonParticipantCheck: (error: Error) => void = () => {};
+    const nonParticipantCheck = new Promise<never>((_resolve, reject) => {
+        rejectNonParticipantCheck = reject;
+    });
 
-    const messages: Pick<MessageService, "getTopicMessages" | "postMessage" | "deleteMessage"> = {
+    const messages: Pick<
+        MessageService,
+        "verifyUserTopicParticipation" | "getTopicMessages" | "postMessage" | "deleteMessage"
+    > = {
+        verifyUserTopicParticipation: async (userId, topicId) => {
+            if (userId === 99) {
+                markNonParticipantCheckStarted();
+                await nonParticipantCheck;
+            }
+            if (topicId !== 7 || (userId !== 10 && userId !== 20)) {
+                throw new Error("FORBIDDEN_NOT_PARTICIPANT");
+            }
+        },
         getTopicMessages: async (_topicId, userId) => {
             if (userId !== 10 && userId !== 20) {
                 throw new Error("FORBIDDEN_NOT_PARTICIPANT");
@@ -163,11 +197,33 @@ test("Socket.IO authenticates users, joins authorized topics, and relays message
     assert.deepEqual(deleteCall, { messageId: sentMessage.id, userId: 10, topicId: 7 });
 
     const joinError = waitForError(nonParticipant);
+    let nonParticipantReceivedMessage = false;
+    const recordNonParticipantMessage = () => {
+        nonParticipantReceivedMessage = true;
+    };
+    nonParticipant.on("new_message", recordNonParticipantMessage);
     nonParticipant.emit("join_topic", { topicId: 7 });
+    await nonParticipantCheckStarted;
+
+    try {
+        const roomSockets = await io.in("topic_7").fetchSockets();
+        assert.equal(roomSockets.some(({ id }) => id === nonParticipant.id), false);
+
+        const senderBroadcast = waitForMessage(sender);
+        const recipientBroadcast = waitForMessage(recipient);
+        const noNonParticipantBroadcast = expectNoMessage(nonParticipant);
+        sender.emit("send_message", { topicId: 7, content: "Pendant le contrôle d'accès" });
+        await Promise.all([senderBroadcast, recipientBroadcast, noNonParticipantBroadcast]);
+        assert.equal(nonParticipantReceivedMessage, false);
+    } finally {
+        nonParticipant.off("new_message", recordNonParticipantMessage);
+        rejectNonParticipantCheck(new Error("FORBIDDEN_NOT_PARTICIPANT"));
+    }
+
     assert.equal((await joinError).code, "FORBIDDEN_NOT_PARTICIPANT");
 
     const sendError = waitForError(nonParticipant);
     nonParticipant.emit("send_message", { topicId: 7, content: "Non autorisé" });
     assert.equal((await sendError).code, "FORBIDDEN_NOT_PARTICIPANT");
-    assert.equal(storedMessages.size, 2);
+    assert.equal(storedMessages.size, 3);
 });

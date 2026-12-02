@@ -6,7 +6,7 @@ import { toMessageDTO } from "./mapper.js";
 export class MessageService {
     constructor(private messageRepo = messageRepository, private topicRepo=topicRepository){}
     
-    private async verifyUserTopicParticipation(userId: number, topicId: number){
+    async verifyUserTopicParticipation(userId: number, topicId: number){
 
         const topic = await this.topicRepo.findTopicById(topicId)
         if (!topic) {
