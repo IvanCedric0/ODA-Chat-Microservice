@@ -45,6 +45,10 @@ describe('Étape 4 : Tests Unitaires de MessageService (Fake Repositories & Spie
       exists: true,
       participants: new Set([10, 20]),
     });
+    fakeTopics.set(2, {
+      exists: true,
+      participants: new Set([10, 20]),
+    });
 
     fakeTopicRepo = {
       findTopicById: async (id: number) => {
@@ -69,7 +73,9 @@ describe('Étape 4 : Tests Unitaires de MessageService (Fake Repositories & Spie
     fakeMessageRepo = {
       findMessagesByTopic: async (query) => {
         calls.findMessagesByTopic++;
-        return Array.from(fakeMessages.values()).filter((m) => m.topicId === query.topicId);
+        return Array.from(fakeMessages.values())
+          .filter((message) => message.topicId === query.topicId)
+          .map((message) => ({ ...message, replyToMessage: null }));
       },
       createMessage: async (input) => {
         calls.createMessage++;
@@ -80,20 +86,37 @@ describe('Étape 4 : Tests Unitaires de MessageService (Fake Repositories & Spie
           content: input.content,
           isDeleted: false,
           createdAt: new Date(),
+          replyToMessageId: input.replyToMessageId === undefined
+            ? null
+            : BigInt(input.replyToMessageId),
         };
         fakeMessages.set(Number(newMsg.id), newMsg);
-        return newMsg;
+        const replyTarget = input.replyToMessageId === undefined
+          ? null
+          : fakeMessages.get(input.replyToMessageId);
+        return {
+          ...newMsg,
+          replyToMessage: replyTarget
+            ? {
+                id: replyTarget.id,
+                senderId: replyTarget.senderId,
+                content: replyTarget.content,
+                isDeleted: replyTarget.isDeleted,
+              }
+            : null,
+        };
       },
       findMessageById: async (id: bigint | number) => {
         calls.findMessageById++;
-        return fakeMessages.get(Number(id)) ?? null;
+        const message = fakeMessages.get(Number(id));
+        return message ? { ...message, replyToMessage: null } : null;
       },
       softDeleteMessage: async (id: bigint | number) => {
         calls.softDeleteMessage++;
         const msg = fakeMessages.get(Number(id));
         if (!msg) throw new Error('Not found');
         msg.isDeleted = true;
-        return msg;
+        return { ...msg, replyToMessage: null };
       },
     };
 
@@ -146,6 +169,7 @@ describe('Étape 4 : Tests Unitaires de MessageService (Fake Repositories & Spie
         content: 'Bienvenue dans le salon',
         isDeleted: false,
         createdAt: new Date(),
+        replyToMessageId: null,
       });
 
       // Utilisateur 10 est membre du salon 1
@@ -211,6 +235,45 @@ describe('Étape 4 : Tests Unitaires de MessageService (Fake Repositories & Spie
       assert.strictEqual(dto.senderId, 10);
       assert.strictEqual(dto.isDeleted, false);
     });
+
+    it('persists a reply reference and rejects a message from another topic', async () => {
+      fakeMessages.set(1, {
+        id: 1n,
+        topicId: 1,
+        senderId: 20,
+        content: 'Message cité',
+        isDeleted: false,
+        createdAt: new Date(),
+        replyToMessageId: null,
+      });
+
+      const reply = await service.postMessage(1, 10, 'Ma réponse', 1);
+
+      assert.strictEqual(fakeMessages.get(reply.id)?.replyToMessageId, 1n);
+      assert.deepStrictEqual(reply.replyTo, {
+        id: 1,
+        senderId: 20,
+        content: 'Message cité',
+        isDeleted: false,
+      });
+
+      fakeMessages.set(50, {
+        id: 50n,
+        topicId: 2,
+        senderId: 20,
+        content: 'Autre salon',
+        isDeleted: false,
+        createdAt: new Date(),
+        replyToMessageId: null,
+      });
+      const createCalls = calls.createMessage;
+
+      await assert.rejects(
+        () => service.postMessage(1, 10, 'Référence interdite', 50),
+        /MESSAGE_NOT_FOUND/,
+      );
+      assert.strictEqual(calls.createMessage, createCalls);
+    });
   });
 
   // ===========================================================================
@@ -226,6 +289,7 @@ describe('Étape 4 : Tests Unitaires de MessageService (Fake Repositories & Spie
         content: 'Mon message original',
         isDeleted: false,
         createdAt: new Date(),
+        replyToMessageId: null,
       });
     });
 
@@ -258,6 +322,16 @@ describe('Étape 4 : Tests Unitaires de MessageService (Fake Repositories & Spie
         0,
         'softDeleteMessage ne doit JAMAIS être appelé pour un message inexistant'
       );
+    });
+
+    it('REFUS : le topic fourni doit correspondre au topic du message', async () => {
+      await assert.rejects(
+        () => service.deleteMessage(42, 10, 2),
+        /MESSAGE_NOT_FOUND/
+      );
+
+      assert.strictEqual(calls.softDeleteMessage, 0);
+      assert.strictEqual(fakeMessages.get(42)?.isDeleted, false);
     });
 
     it('AUTORISÉ : l\'auteur légitime peut supprimer son propre message', async () => {

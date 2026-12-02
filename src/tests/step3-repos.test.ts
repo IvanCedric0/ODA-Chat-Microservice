@@ -111,7 +111,8 @@ describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageReposit
       const msg2 = await messageRepository.createMessage({
         topicId: createdTopicId,
         senderId: 1002,
-        content: 'Deuxième message'
+        content: 'Deuxième message',
+        replyToMessageId: Number(firstMessageId),
       });
       secondMessageId = msg2.id;
 
@@ -150,6 +151,8 @@ describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageReposit
       assert.strictEqual(messages[0]?.id, thirdMessageId);
       assert.strictEqual(messages[1]?.id, secondMessageId);
       assert.strictEqual(messages[2]?.id, firstMessageId);
+      assert.strictEqual(messages[1]?.replyToMessage?.id, firstMessageId);
+      assert.strictEqual(messages[1]?.replyToMessage?.content, 'Premier message');
     });
 
     it('doit respecter la limite de pagination (findMessagesByTopic avec limit)', async () => {

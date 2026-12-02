@@ -1,3 +1,10 @@
+export interface MessageReplyDTO {
+    id: number;
+    senderId: number;
+    content: string;
+    isDeleted: boolean;
+}
+
 export interface MessageDTO {
     id: number;
     topicId: number;
@@ -5,6 +12,7 @@ export interface MessageDTO {
     content: string;
     isDeleted: boolean;
     createdAt: string;
+    replyTo: MessageReplyDTO | null;
 }
 
 export interface TopicDTO {
@@ -15,7 +23,7 @@ export interface TopicDTO {
 }
 
 export interface ClientToServerEvents {
-    send_message: (payload: {topicId: number; content: string}) => void;
+    send_message: (payload: {topicId: number; content: string; replyToMessageId?: number}) => void;
     join_topic: (payload: {topicId: number}) =>  void;
     delete_message: (payload : {topicId: number; messageId: number}) => void;
 }
@@ -36,6 +44,7 @@ export interface CreateMessageInput {
     topicId: number;
     senderId:number;
     content: string;
+    replyToMessageId?: number;
 }
 
 export interface FindMessageQuery{

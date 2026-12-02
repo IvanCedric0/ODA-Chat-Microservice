@@ -15,13 +15,16 @@ export function createChatSocket(token, topicId) {
   });
 }
 
-export const sendChatMessage = (socket, content, topicId, senderId) => {
+export const sendChatMessage = (socket, content, topicId, senderId, replyToMessageId) => {
   if (!socket?.connected) {
     return Promise.resolve({ ok: false, error: 'Vous êtes déconnecté.' });
   }
 
   if (!Number.isInteger(topicId) || !Number.isInteger(senderId)) {
     return Promise.resolve({ ok: false, error: "Impossible de confirmer l'envoi du message." });
+  }
+  if (replyToMessageId !== undefined && (!Number.isSafeInteger(replyToMessageId) || replyToMessageId <= 0)) {
+    return Promise.resolve({ ok: false, error: "Impossible de confirmer la réponse au message." });
   }
 
   return new Promise((resolve) => {
@@ -40,6 +43,7 @@ export const sendChatMessage = (socket, content, topicId, senderId) => {
         message.topicId === topicId
         && message.senderId === senderId
         && message.content === content
+        && (message.replyTo?.id ?? null) === (replyToMessageId ?? null)
       ) {
         finish({ ok: true });
       }
@@ -53,6 +57,10 @@ export const sendChatMessage = (socket, content, topicId, senderId) => {
     timeoutId = setTimeout(() => {
       finish({ ok: false, error: 'Le serveur ne confirme pas l’envoi. Réessayez.' });
     }, 10000);
-    socket.emit('send_message', { topicId, content });
+    socket.emit('send_message', {
+      topicId,
+      content,
+      ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
+    });
   });
 };

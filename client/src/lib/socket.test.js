@@ -61,6 +61,33 @@ test('confirms a send only when its matching new_message event arrives', async (
   assert.deepEqual(await resultPromise, { ok: true });
 });
 
+test('includes and matches a persisted reply target when sending', async () => {
+  const socket = createSocket();
+  const resultPromise = sendChatMessage(socket, 'Ma réponse', 12, 34, 8);
+
+  assert.deepEqual(socket.emitted, [
+    {
+      event: 'send_message',
+      payload: { topicId: 12, content: 'Ma réponse', replyToMessageId: 8 },
+    },
+  ]);
+
+  socket.receive('new_message', {
+    topicId: 12,
+    senderId: 34,
+    content: 'Ma réponse',
+    replyTo: { id: 9 },
+  });
+  socket.receive('new_message', {
+    topicId: 12,
+    senderId: 34,
+    content: 'Ma réponse',
+    replyTo: { id: 8 },
+  });
+
+  assert.deepEqual(await resultPromise, { ok: true });
+});
+
 test('waits ten seconds before failing and removes listeners after timeout', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
 

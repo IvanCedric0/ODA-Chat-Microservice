@@ -31,14 +31,18 @@ model TopicParticipant {
 }
 
 model Message {
-  id        BigInt   @id @default(autoincrement())
-  topicId   Int      @map("topic_id")
-  senderId  Int      @map("sender_id")
-  content   String   @db.Text
-  isDeleted Boolean  @default(false) @map("is_deleted")
-  createdAt DateTime @default(now()) @map("created_at")
-  topic     Topic    @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  id               BigInt    @id @default(autoincrement())
+  topicId          Int       @map("topic_id")
+  senderId         Int       @map("sender_id")
+  content          String    @db.Text
+  isDeleted        Boolean   @default(false) @map("is_deleted")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  replyToMessageId BigInt?   @map("reply_to_message_id")
+  topic            Topic     @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  replyToMessage   Message?  @relation("MessageReplies", fields: [replyToMessageId], references: [id], onDelete: SetNull)
+  replies          Message[] @relation("MessageReplies")
 
   @@index([topicId, id(sort: Desc)])
+  @@index([replyToMessageId])
   @@map("messages")
 }

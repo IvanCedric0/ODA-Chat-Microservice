@@ -1,10 +1,13 @@
 import React from 'react';
+import { Bell, ChevronDown, Reply, Trash2 } from 'lucide-react';
 
 const MessageList = ({
   messages,
   currentUser,
   users,
   onDeleteMessage,
+  onReplyMessage,
+  onJumpToMessage,
   pendingDeleteIds,
   listRef,
   onScroll,
@@ -15,7 +18,7 @@ const MessageList = ({
 }) => {
   const userNames = new Map(users.map((user) => [user.id, user.name]));
 
-  //display
+  //display time
   const formatTime = (timestamp) => {
     const date = new Date(timestamp);
     if (Number.isNaN(date.getTime())) return '';
@@ -53,46 +56,119 @@ const MessageList = ({
         <p className="history-empty" role="status">Aucun message pour le moment.</p>
       )}
       <div role="log" aria-live="polite" aria-relevant="additions removals" aria-atomic="false">
-        {messages.map((message) => {
+        {messages.map((message, index) => {
           const date = new Date(message.timestamp);
           const isDeleting = pendingDeleteIds.includes(message.id);
+          const previousMessage = messages[index - 1];
+          const isOwnMessage = message.userId === currentUser;
+          const isGrouped = !message.isSystem
+            && previousMessage
+            && !previousMessage.isSystem
+            && previousMessage.userId === message.userId;
+          const showDateDivider = !previousMessage
+            || new Date(previousMessage.timestamp).toDateString() !== date.toDateString();
+          const userName = userNames.get(message.userId) || `Utilisateur ${message.userId}`;
+          const repliedUserName = message.replyTo
+            ? userNames.get(message.replyTo.userId) || `Utilisateur ${message.replyTo.userId}`
+            : '';
+          const initials = userName
+            .split(/\s+/)
+            .slice(0, 2)
+            .map((part) => part[0])
+            .join('')
+            .toUpperCase();
 
           return (
-            <div
-              key={message.id}
-              className={`message ${
-                message.isSystem
-                  ? 'system-message'
-                  : message.userId === currentUser
-                    ? 'own-message'
-                    : 'other-message'
-              }`}
-            >
-              {!message.isSystem && (
-                <div className="message-header">
-                  <span className="message-user">
-                    {userNames.get(message.userId) || `Utilisateur ${message.userId}`}
-                  </span>
-                  <span className="message-time">
-                    <time dateTime={Number.isNaN(date.getTime()) ? undefined : date.toISOString()}>
-                      {formatTime(message.timestamp)}
-                    </time>
-                  </span>
+            <React.Fragment key={message.id}>
+              {showDateDivider && (
+                <div className="message-day">
+                  {date.toDateString() === new Date().toDateString()
+                    ? 'Aujourd’hui'
+                    : date.toLocaleDateString()}
                 </div>
               )}
-              <div className="message-text">{message.text}</div>
-              {!message.isSystem && message.userId === currentUser && (
-                <button
-                  type="button"
-                  className="delete-message-button"
-                  onClick={() => onDeleteMessage(message.id)}
-                  disabled={isDeleting}
-                  aria-label={isDeleting ? 'Suppression en cours' : 'Supprimer ce message'}
+              {message.isSystem ? (
+                <div className="system-message">
+                  <Bell className="system-message-icon" size={14} aria-hidden="true" />
+                  <span>{message.text}</span>
+                </div>
+              ) : (
+                <div
+                  className={`message-row${isOwnMessage ? ' message-row-own' : ''}${isGrouped ? ' message-row-grouped' : ''}`}
+                  data-message-id={message.id}
                 >
-                  {isDeleting ? 'Suppression...' : 'Supprimer'}
-                </button>
+                  {!isOwnMessage && (
+                    <span className={`message-avatar${isGrouped ? ' message-avatar-hidden' : ''}`} aria-hidden="true">
+                      {initials || '?'}
+                    </span>
+                  )}
+                  <div className="message-stack">
+                    {!isOwnMessage && !isGrouped && (
+                      <span className="message-user">{userName}</span>
+                    )}
+                    <div className="message-content-row">
+                      <div className={`message ${isOwnMessage ? 'own-message' : 'other-message'}${message.isDeleted ? ' message-deleted' : ''}${!message.isDeleted && isOwnMessage ? ' message-has-actions' : ''}`}>
+                        {!message.isDeleted && message.replyTo && (
+                          <button
+                            type="button"
+                            className="message-reply-reference"
+                            aria-label={`Aller au message de ${repliedUserName}`}
+                            onClick={() => onJumpToMessage(message.replyTo.id)}
+                          >
+                            <span className="message-reply-author">
+                              Réponse à {repliedUserName}
+                            </span>
+                            <span className="message-reply-text">
+                              {message.replyTo.isDeleted ? 'Message supprimé' : message.replyTo.text}
+                            </span>
+                          </button>
+                        )}
+                        <div className="message-text">
+                          {message.isDeleted ? 'Message supprimé' : message.text}
+                        </div>
+                        {!message.isDeleted && isOwnMessage && (
+                          <details className="message-actions">
+                            <summary className="message-actions-toggle" aria-label="Actions du message">
+                              <ChevronDown size={14} strokeWidth={2.25} aria-hidden="true" />
+                            </summary>
+                            <div className="message-actions-menu">
+                              <button
+                                type="button"
+                                className="message-action-button"
+                                onClick={() => onDeleteMessage(message.id)}
+                                disabled={isDeleting}
+                                aria-label={isDeleting ? 'Suppression en cours' : 'Supprimer ce message'}
+                              >
+                                <Trash2 size={14} aria-hidden="true" />
+                                {isDeleting ? 'Suppression...' : 'Supprimer'}
+                              </button>
+                            </div>
+                          </details>
+                        )}
+                      </div>
+                      {!isOwnMessage && !message.isDeleted && (
+                        <button
+                          type="button"
+                          className="message-reply-action"
+                          aria-label={`Répondre à ${userName}`}
+                          title={`Répondre à ${userName}`}
+                          onClick={() => onReplyMessage({
+                            id: message.id,
+                            userName,
+                            text: message.text,
+                          })}
+                        >
+                          <Reply size={16} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                    <time className="message-time" dateTime={Number.isNaN(date.getTime()) ? undefined : date.toISOString()}>
+                      {formatTime(message.timestamp)}
+                    </time>
+                  </div>
+                </div>
               )}
-            </div>
+            </React.Fragment>
           );
         })}
       </div>

@@ -5,6 +5,7 @@ import fastifySwaggerUi from "@fastify/swagger-ui";
 import { healthRoutes } from "./routes/health.routes.js";
 import { topicRoutes } from "./routes/topics.routes.js";
 import { messageRoutes } from "./routes/messages.routes.js";
+import { attachChatSocketServer } from "./socket/chat.socket.js";
 
 const fastify = Fastify({
     logger: true
@@ -37,6 +38,10 @@ fastify.register(fastifySwaggerUi, {routePrefix: '/docs',})
 fastify.register(healthRoutes)
 fastify.register(topicRoutes, {prefix: '/api/v1/topics'})
 fastify.register(messageRoutes, {prefix: '/api/v1'})
+
+attachChatSocketServer(fastify.server, (error) => {
+    fastify.log.error(error, "Chat socket event failed")
+})
 
 fastify.listen({port: Number(env.port)}, (error, address) => {
     if (error) {

@@ -34,7 +34,12 @@ export class MessageService {
         return mappedMessages
     }
 
-    async postMessage(topicId: number, senderId: number, content: string): Promise<MessageDTO> {
+    async postMessage(
+        topicId: number,
+        senderId: number,
+        content: string,
+        replyToMessageId?: number,
+    ): Promise<MessageDTO> {
         const trimedContent = content.trim()
         if (!trimedContent) {
             throw new Error('EMPTY_MESSAGE')
@@ -42,17 +47,41 @@ export class MessageService {
 
         await this.verifyUserTopicParticipation(senderId, topicId)
 
-        const message = await this.messageRepo.createMessage({topicId, senderId, content: trimedContent})
+        if (replyToMessageId !== undefined) {
+            if (!Number.isSafeInteger(replyToMessageId) || replyToMessageId <= 0) {
+                throw new Error('MESSAGE_NOT_FOUND')
+            }
+
+            const replyTarget = await this.messageRepo.findMessageById(replyToMessageId)
+            if (!replyTarget || replyTarget.topicId !== topicId) {
+                throw new Error('MESSAGE_NOT_FOUND')
+            }
+        }
+
+        const message = await this.messageRepo.createMessage({
+            topicId,
+            senderId,
+            content: trimedContent,
+            ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
+        })
         
         return toMessageDTO(message)
 
     }
 
-    async deleteMessage(messageId: number, userId: number){
+    async deleteMessage(messageId: number, userId: number, topicId?: number){
+
+        if (topicId !== undefined) {
+            await this.verifyUserTopicParticipation(userId, topicId)
+        }
         
         const message = await this.messageRepo.findMessageById(messageId)
        
         if(!message) {
+            throw new Error('MESSAGE_NOT_FOUND')
+        }
+
+        if (topicId !== undefined && message.topicId !== topicId) {
             throw new Error('MESSAGE_NOT_FOUND')
         }
 

@@ -3,6 +3,22 @@ import type { CreateMessageInput, MessageDTO } from "../../shared/contracts.js"
 import { messageService } from "../services/message.service.js"
 import { requireUserAuth } from "../hooks/auth.hooks.js"
 
+const replyToSchema = {
+    anyOf: [
+        {
+            type: 'object',
+            properties: {
+                id: {type: 'integer'},
+                senderId: {type: 'integer'},
+                content: {type: 'string'},
+                isDeleted: {type: 'boolean'},
+            },
+            required: ['id', 'senderId', 'content', 'isDeleted'],
+        },
+        {type: 'null'},
+    ],
+}
+
 export const messageRoutes: FastifyPluginAsync = async (fastify, _options) => {
     
     fastify.addHook('preHandler', requireUserAuth)
@@ -39,7 +55,8 @@ export const messageRoutes: FastifyPluginAsync = async (fastify, _options) => {
                             senderId: {type: 'integer'},
                             content: {type: 'string'},
                             isDeleted: {type: 'boolean'},
-                            createdAt: {type: 'string'}
+                            createdAt: {type: 'string'},
+                            replyTo: replyToSchema,
                         }
                     }
                 }
@@ -95,7 +112,8 @@ export const messageRoutes: FastifyPluginAsync = async (fastify, _options) => {
                         senderId: {type: 'integer'},
                         content: {type: 'string'},
                         isDeleted: {type: 'boolean'},
-                        createdAt: {type: 'string'}
+                        createdAt: {type: 'string'},
+                        replyTo: replyToSchema,
                     }
                 }
             }

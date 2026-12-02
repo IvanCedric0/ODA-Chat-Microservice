@@ -1,4 +1,5 @@
 import React, { useCallback, useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { ArrowDown, LogOut, Moon, UsersRound } from 'lucide-react';
 import MessageList from './MessageList';
 import MessageInput from './MessageInput';
 import UserList from './UserList';
@@ -56,8 +57,8 @@ const Chat = () => {
   const authUserId = Number(authPayload.sub ?? authPayload.userId);
 
   const [topicInfo, setTopicInfo] = useState(null);
-  const [onlineUsersWidth, setOnlineUsersWidth] = useState(280);
-  const [sidebarWidthLimit, setSidebarWidthLimit] = useState(480);
+  const [isMembersOpen, setIsMembersOpen] = useState(false);
+  const [isNightMode, setIsNightMode] = useState(false);
   const [messages, setMessages] = useState([]);
   const [onlineUsers, setOnlineUsers] = useState([]);
   const [hasPresenceData, setHasPresenceData] = useState(false);
@@ -66,6 +67,9 @@ const Chat = () => {
   const [deleteError, setDeleteError] = useState('');
   const [pendingDeleteIds, setPendingDeleteIds] = useState([]);
   const [deleteConfirmationId, setDeleteConfirmationId] = useState(null);
+  const [replyTarget, setReplyTarget] = useState(null);
+  const [showScrollToLatest, setShowScrollToLatest] = useState(false);
+  const [jumpTargetRequest, setJumpTargetRequest] = useState(0);
   const [hasLeft, setHasLeft] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
@@ -82,13 +86,13 @@ const Chat = () => {
   const deleteConfirmationCancelRef = useRef(null);
   const deleteConfirmationConfirmRef = useRef(null);
   const deleteConfirmationReturnFocusRef = useRef(null);
-  const chatBodyRef = useRef(null);
-  const sidebarResizeRef = useRef(null);
+  const membersPanelRef = useRef(null);
   const socketRef = useRef(null);
   const isJoiningRoomRef = useRef(false);
   const hostOriginRef = useRef(null);
   const retryHistoryRef = useRef(null);
   const pendingDeleteTimeoutsRef = useRef(new Map());
+  const jumpTargetMessageIdRef = useRef(null);
   const isLeavingRef = useRef(false);
   const historyCursorRef = useRef(null);
   const loadOlderRef = useRef(null);
@@ -134,21 +138,26 @@ const Chat = () => {
   }, [isDeleteConfirmationOpen]);
 
   useEffect(() => {
-    const chatBody = chatBodyRef.current;
-    if (!chatBody) return undefined;
+    if (!isMembersOpen) return undefined;
 
-    const updateSidebarWidthLimit = () => {
-      const maxWidth = Math.min(480, Math.max(180, chatBody.clientWidth - 180));
-      setSidebarWidthLimit(maxWidth);
-      setOnlineUsersWidth((width) => Math.min(width, maxWidth));
+    const closeMembersPanel = (event) => {
+      if (event.type === 'keydown' && event.key === 'Escape') {
+        setIsMembersOpen(false);
+      } else if (
+        event.type === 'pointerdown'
+        && !membersPanelRef.current?.contains(event.target)
+      ) {
+        setIsMembersOpen(false);
+      }
     };
 
-    const observer = new ResizeObserver(updateSidebarWidthLimit);
-    observer.observe(chatBody);
-    updateSidebarWidthLimit();
-
-    return () => observer.disconnect();
-  }, []);
+    document.addEventListener('keydown', closeMembersPanel);
+    document.addEventListener('pointerdown', closeMembersPanel);
+    return () => {
+      document.removeEventListener('keydown', closeMembersPanel);
+      document.removeEventListener('pointerdown', closeMembersPanel);
+    };
+  }, [isMembersOpen]);
 
   const notifyHostPresence = useCallback((type) => {
     if (
@@ -399,7 +408,16 @@ const Chat = () => {
         if (timer !== undefined) window.clearTimeout(timer);
         pendingDeleteTimeoutsRef.current.delete(messageId);
         setPendingDeleteIds((previous) => previous.filter((id) => id !== messageId));
-        setMessages((previous) => previous.filter((message) => message.id !== messageId));
+        setMessages((previous) => previous
+          .map((message) => {
+            if (message.id === messageId) {
+              return { ...message, text: '', isDeleted: true };
+            }
+            if (message.replyTo?.id === messageId) {
+              return { ...message, replyTo: { ...message.replyTo, text: '', isDeleted: true } };
+            }
+            return message;
+          }));
         setDeleteError('');
       }
     });
@@ -421,64 +439,71 @@ const Chat = () => {
     };
   }, [authToken, initialTopicId, hasValidTopic, notifyHostPresence]);
 
+  useEffect(() => {
+    const jumpTargetMessageId = jumpTargetMessageIdRef.current;
+    if (jumpTargetMessageId === null || isLoading) return;
+
+    const target = messageListRef.current?.querySelector(
+      `[data-message-id="${jumpTargetMessageId}"]`,
+    );
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      jumpTargetMessageIdRef.current = null;
+      return;
+    }
+
+    if (historyError) {
+      jumpTargetMessageIdRef.current = null;
+      return;
+    }
+    if (isLoadingOlder) return;
+    if (!hasMoreHistory) {
+      jumpTargetMessageIdRef.current = null;
+      return;
+    }
+
+    loadOlderRef.current?.();
+  }, [
+    jumpTargetRequest,
+    messages,
+    isLoading,
+    hasMoreHistory,
+    isLoadingOlder,
+    historyError,
+  ]);
+
   const handleMessageListScroll = (event) => {
     const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
-    isNearBottomRef.current = scrollHeight - scrollTop - clientHeight < 80;
+    const isNearBottom = scrollHeight - scrollTop - clientHeight < 80;
+    isNearBottomRef.current = isNearBottom;
+    setShowScrollToLatest(!isNearBottom);
     if (scrollTop < 80 && hasMoreHistory && !isLoadingOlderRef.current) {
       loadOlderRef.current?.();
     }
+  };
+
+  const handleScrollToLatest = () => {
+    const list = messageListRef.current;
+    if (!list) return;
+
+    isNearBottomRef.current = true;
+    setShowScrollToLatest(false);
+    list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
   };
 
   const handleLoadOlder = () => {
     loadOlderRef.current?.();
   };
 
-  const getSidebarWidthLimit = () => {
-    return sidebarWidthLimit;
-  };
-
-  const handleSidebarResizeStart = (event) => {
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    sidebarResizeRef.current = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startWidth: onlineUsersWidth,
-    };
-  };
-
-  const handleSidebarResize = (event) => {
-    const drag = sidebarResizeRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    const nextWidth = drag.startWidth + drag.startX - event.clientX;
-    setOnlineUsersWidth(Math.max(180, Math.min(getSidebarWidthLimit(), nextWidth)));
-  };
-
-  const handleSidebarResizeEnd = (event) => {
-    if (sidebarResizeRef.current?.pointerId === event.pointerId) {
-      sidebarResizeRef.current = null;
-    }
-  };
-
-  const handleSidebarResizeKeyDown = (event) => {
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-      event.preventDefault();
-      const direction = event.key === 'ArrowLeft' ? 1 : -1;
-      setOnlineUsersWidth((width) => (
-        Math.max(180, Math.min(getSidebarWidthLimit(), width + direction * 16))
-      ));
-    } else if (event.key === 'Home') {
-      event.preventDefault();
-      setOnlineUsersWidth(180);
-    } else if (event.key === 'End') {
-      event.preventDefault();
-      setOnlineUsersWidth(getSidebarWidthLimit());
-    }
-  };
-
-  const handleSendMessage = (messageText) => {
+  const handleSendMessage = (messageText, replyToMessageId) => {
     if (!messageText.trim()) return { ok: false, error: 'Le message est vide.' };
-    return sendChatMessage(socketRef.current, messageText.trim(), initialTopicId, authUserId);
+    return sendChatMessage(
+      socketRef.current,
+      messageText.trim(),
+      initialTopicId,
+      authUserId,
+      replyToMessageId,
+    );
   };
 
   const handleDeleteMessage = (messageId) => {
@@ -490,6 +515,15 @@ const Chat = () => {
     if (pendingDeleteTimeoutsRef.current.has(messageId)) return;
     deleteConfirmationReturnFocusRef.current = document.activeElement;
     setDeleteConfirmationId(messageId);
+  };
+
+  const handleReplyMessage = (message) => {
+    setReplyTarget(message);
+  };
+
+  const handleJumpToMessage = (messageId) => {
+    jumpTargetMessageIdRef.current = messageId;
+    setJumpTargetRequest((request) => request + 1);
   };
 
   const handleDeleteConfirmationKeyDown = (event) => {
@@ -569,6 +603,8 @@ const Chat = () => {
     reconnecting: 'Reconnexion...',
     disconnected: 'Déconnecté',
   }[connectionState];
+  const visibleOnlineUsers = onlineUsers.slice(0, 3);
+  const additionalOnlineUsers = Math.max(0, onlineUsers.length - visibleOnlineUsers.length);
 
   if (hasLeft) {
     return (
@@ -636,29 +672,86 @@ const Chat = () => {
   }
 
   return (
-    <div className="chat-container">
+
+    <div className={`chat-container${isNightMode ? ' chat-night-mode' : ''}`}>
       <div className="chat-content" inert={isDeleteConfirmationOpen}>
         <div className="chat-header">
-          <div className="chat-topic-heading">
-            <h2>{topicInfo?.title || 'Nom du salon non communiqué'}</h2>
-            <p>Salon #{initialTopicId}</p>
-          </div>
-          <div className="connection-status">
-            <span
-              className={`status status-${connectionState}`}
-              role="status"
-              aria-live="polite"
-            >
-              {connectionLabel}
+          <div className="chat-title-group">
+            <span className="chat-brand-icon" aria-hidden="true">
+              <UsersRound size={20} strokeWidth={2.2} />
             </span>
-            {connectionState === 'disconnected' && (
-              <button type="button" onClick={handleReconnect} className="retry-button">
-                Réessayer
+            <div className="chat-topic-heading">
+              <h2>{topicInfo?.title || `Salon #${initialTopicId}`}</h2>
+              <p>
+                {hasPresenceData
+                  ? `${onlineUsers.length} participant${onlineUsers.length === 1 ? '' : 's'} en ligne`
+                  : `Salon #${initialTopicId}`}
+              </p>
+            </div>
+          </div>
+          <div className="chat-header-actions">
+            <div className="members-control" ref={membersPanelRef}>
+              <button
+                type="button"
+                className="members-toggle"
+                aria-label={`Afficher les participants en ligne (${onlineUsers.length})`}
+                aria-expanded={isMembersOpen}
+                aria-controls="members-popover"
+                onClick={() => setIsMembersOpen((isOpen) => !isOpen)}
+              >
+                <span className="members-avatars" aria-hidden="true">
+                  {visibleOnlineUsers.map((user) => (
+                    <span className="member-avatar" key={user.id}>
+                      {user.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()}
+                    </span>
+                  ))}
+                </span>
+                {additionalOnlineUsers > 0 && (
+                  <span className="members-count">+{additionalOnlineUsers}</span>
+                )}
               </button>
-            )}
-            <button type="button" onClick={handleLeave} className="leave-button">
-              Quitter
+              <div
+                className="members-popover"
+                id="members-popover"
+                hidden={!isMembersOpen}
+              >
+                <UserList users={onlineUsers} presenceAvailable={hasPresenceData} />
+              </div>
+            </div>
+            <button
+              type="button"
+              className="night-mode-toggle"
+              role="switch"
+              aria-checked={isNightMode}
+              aria-label={isNightMode ? 'Désactiver le mode nuit' : 'Activer le mode nuit'}
+              title={isNightMode ? 'Désactiver le mode nuit' : 'Activer le mode nuit'}
+              onClick={() => setIsNightMode((enabled) => !enabled)}
+            >
+              <Moon size={18} strokeWidth={2} aria-hidden="true" />
             </button>
+            <div className="connection-status">
+              <span
+                className={`status status-${connectionState}`}
+                role="status"
+                aria-live="polite"
+              >
+                {connectionLabel}
+              </span>
+              {connectionState === 'disconnected' && (
+                <button type="button" onClick={handleReconnect} className="retry-button">
+                  Réessayer
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleLeave}
+                className="leave-button"
+                aria-label="Quitter le salon"
+                title="Quitter le salon"
+              >
+                <LogOut size={14} strokeWidth={2} aria-hidden="true" />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -673,13 +766,15 @@ const Chat = () => {
         )}
         {deleteError && <p className="chat-notice" role="alert">{deleteError}</p>}
 
-        <div className="chat-body" ref={chatBodyRef}>
+        <div className="chat-body">
           <div className="messages-section">
             <MessageList
               messages={messages}
               currentUser={currentUser?.id}
               users={onlineUsers}
               onDeleteMessage={handleDeleteMessage}
+              onReplyMessage={handleReplyMessage}
+              onJumpToMessage={handleJumpToMessage}
               pendingDeleteIds={pendingDeleteIds}
               listRef={messageListRef}
               onScroll={handleMessageListScroll}
@@ -688,36 +783,25 @@ const Chat = () => {
               historyError={historyError}
               onLoadOlder={handleLoadOlder}
             />
-          </div>
-
-          <div
-            className="sidebar-resize-handle"
-            role="separator"
-            aria-label="Redimensionner la liste des utilisateurs en ligne"
-            aria-orientation="vertical"
-            aria-valuemin={180}
-            aria-valuemax={sidebarWidthLimit}
-            aria-valuenow={onlineUsersWidth}
-            tabIndex={0}
-            onPointerDown={handleSidebarResizeStart}
-            onPointerMove={handleSidebarResize}
-            onPointerUp={handleSidebarResizeEnd}
-            onPointerCancel={handleSidebarResizeEnd}
-            onKeyDown={handleSidebarResizeKeyDown}
-          />
-
-          <div
-            className="users-section"
-            style={{ '--users-section-width': `${onlineUsersWidth}px` }}
-          >
-
-            <UserList users={onlineUsers} presenceAvailable={hasPresenceData} />
+            {showScrollToLatest && (
+              <button
+                type="button"
+                className="scroll-to-latest"
+                onClick={handleScrollToLatest}
+                aria-label="Descendre au dernier message"
+                title="Descendre au dernier message"
+              >
+                <ArrowDown size={19} strokeWidth={2.4} aria-hidden="true" />
+              </button>
+            )}
           </div>
         </div>
 
         <MessageInput
           onSendMessage={handleSendMessage}
           disabled={!isConnected}
+          replyTarget={replyTarget}
+          onCancelReply={() => setReplyTarget(null)}
         />
       </div>
 

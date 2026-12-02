@@ -3,6 +3,17 @@ import type { PrismaClient, Prisma } from "../generated/prisma/client.js";
 import {prisma} from "../config/prisma.js"
 import type { CreateMessageInput, FindMessageQuery } from "../../shared/contracts.js";
 
+const replyToInclude = {
+    replyToMessage: {
+        select: {
+            id: true,
+            senderId: true,
+            content: true,
+            isDeleted: true,
+        },
+    },
+} as const;
+
 export class MessageRepository {
     constructor(private db: PrismaClient = prisma){}
 
@@ -11,8 +22,12 @@ export class MessageRepository {
             data: {
                 topicId: input.topicId,
                 senderId: input.senderId,
-                content: input.content
-            }
+                content: input.content,
+                replyToMessageId: input.replyToMessageId === undefined
+                    ? null
+                    : BigInt(input.replyToMessageId),
+            },
+            include: replyToInclude,
         })
     }
 
@@ -31,20 +46,23 @@ export class MessageRepository {
             where: where,
             orderBy: {id: 'desc'},
             take: query.limit ?? 50,
+            include: replyToInclude,
         })
     }
 
     // Pour permettre au service de vérifier si le message existe et si l'utilisateur qui demande la suppression en est bien l'auteur (senderId === currentUserId).
     async findMessageById(messageId: bigint | number){
         return this.db.message.findUnique({
-            where: {id: messageId}
+            where: {id: messageId},
+            include: replyToInclude,
         })
     }
 
     async softDeleteMessage(messageId: bigint | number){
         return this.db.message.update({
             where: {id: messageId},
-            data: {isDeleted: true}
+            data: {isDeleted: true},
+            include: replyToInclude,
         })
     }
 
