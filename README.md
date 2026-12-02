@@ -1,90 +1,109 @@
 # Micro-service Chat (`oda-chat-service`)
 
-Micro-service d'infrastructure applicatif transverse fournissant une messagerie instantanée temps réel multi-tenant, conçu avec **Fastify**, **Socket.io**, **Prisma ORM**, **PostgreSQL** et un widget embarqué en **React**.
+Micro-service de messagerie instantanée temps réel multi-tenant pour **ODC Campus**, conçu avec **Fastify 5**, **Socket.io**, **Prisma 7** (`@prisma/adapter-pg`), **PostgreSQL** (schéma `chat`), **RabbitMQ** (`amqplib`) et un widget embarqué **React 19** (`/embed/`).
 
-> 📖 Pour les détails d'architecture exhaustifs et les choix de conception, consultez le document :  
-> [docs/Spécification Technique d'Architecture - Micro-service Chat.pdf](file:///Users/IvanCedric/projects/oda-chat-service/docs/Spécification%20Technique%20d'Architecture%20-%20Micro-service%20Chat.pdf)
-
----
-
-## 🧭 Guide d'Intégration pour les Services Tiers
-
-Ce micro-service est mutualisé : il est destiné à être consommé par d'autres services métier de la plateforme (forums, plateformes de streaming, espaces collaboratifs, etc.).
-
-### 1. Principe d'Identité & Sécurité
-- **Délégation d'identité :** Ce micro-service ne gère aucun compte ni mot de passe.
-- Les identifiants (`user_id`) doivent correspondre à ceux émis par le service central **Identity**.
-- Toute action utilisateur (envoi de message, connexion Socket) requiert un jeton **JWT valide** signé par le service Identity. Le `sender_id` est systématiquement extrait du JWT pour empêcher toute usurpation d'identité.
+- Port interne ODC Campus : `4007` (exposé via Traefik sous `BASE_PATH=/api/chat`)
+- Contrat TypeScript partagé : [`shared/contracts.ts`](./shared/contracts.ts)
+- Contrat d'intégration du widget : [`CONTRACT.md`](./CONTRACT.md)
 
 ---
 
-### 2. Flux d'Intégration Métier
+## 1. Identité, Sécurité & Isolation Multi-tenant
 
-```
-[Service Métier (ex: Forum)] ──(1. Crée le salon)──> [API Chat: POST /api/v1/topics]
-                                                               │
-                                                    (Retourne id & embed_url)
-                                                               │
-                                                               ▼
-[Application Hôte / Web] <──(2. Reçoit l'URL)──────── [Service Métier]
-       │
-       ├──(Option A : Widget prêt à l'emploi via <iframe> + postMessage)
-       └──(Option B : Mode Headless via Socket.io + API REST)
+- **Validation JWT stateless (`RS256` + JWKS) :** Les tokens utilisateur émis par `identity` sont vérifiés localement via `JWT_JWKS_URL` (`iss`, `aud`, `alg: RS256`, `typ: at+jwt`, `token_use: access`). Un fallback `HS256` (`JWT_SECRET`) existe uniquement hors production lorsque `JWT_JWKS_URL` est absent.
+- **Identifiants UUID :** `userId` (`sub`), `senderId`, `participantIds` et `tenantId` (`tid`) sont tous des **UUID v4** (`string`).
+- **Règles d'accès :**
+  - Les tokens machine (`client_credentials` où `sub === client_id`) sont refusés sur les routes/sockets utilisateur (`401`).
+  - Les comptes non validés (`membership === "VISITOR"`, hors super-admin `pfa: true`) sont refusés (`403` en HTTP, `Forbidden: VISITOR account` sur Socket.io).
+  - Chaque salon (`Topic`) est strictement isolé par `tenantId`.
+- **Révocation temps réel (RabbitMQ) :** Lorsque `RABBITMQ_URL` est configuré, le service consomme l'exchange `odc.events` (queue `chat.identity-events`, avec reconnexion automatique toutes les 5s en cas d'indisponibilité/annulation) pour déconnecter immédiatement les sockets sur :
+  - `identity.session_revoked`
+  - `identity.user_disabled`
+  - `identity.user_membership_changed` (passage à `VISITOR`)
+
+---
+
+## 2. Flux d'intégration pour les autres services ODC Campus
+
+Toutes les routes et le JSON utilisent **`camelCase`**.
+
+```text
+[Service métier (ex: Tasks, Forum)]
+   │
+   ├── 1. POST /api/chat/api/v1/topics (x-service-key + tenantId) --> Retourne TopicDTO { id, tenantId, ... }
+   │
+[Application Front hôte]
+   ├── Option A : <iframe> sur /api/chat/embed/?topicId=<id> + window.postMessage (SET_AUTH_TOKEN)
+   └── Option B : Client Headless Socket.io (/api/chat/socket.io) + REST (/api/chat/api/v1/...)
 ```
 
-#### Étape 1 : Création d'un salon de discussion (*Topic*)
-Votre service crée un salon privé en fournissant son nom de service (`service_name`), un titre et la liste initiale des `user_id` autorisés :
+### Étape 1 : Créer un salon privé (Service-à-Service)
+
+Authentification requise : en-tête `x-service-key: <SERVICE_API_KEY>`.
+Le `tenantId` (UUID de l'établissement) peut être fourni dans le body JSON et/ou via l'en-tête `X-Tenant-Id`.
 
 ```http
-POST /api/v1/topics
+POST /api/chat/api/v1/topics
 Content-Type: application/json
+x-service-key: <SERVICE_API_KEY>
 
 {
-  "service_name": "forum",
-  "title": "Entraide Cours d'Algorithmique",
-  "participant_ids": [108, 114, 250]
+  "tenantId": "11111111-1111-4111-8111-111111111111",
+  "serviceName": "tasks",
+  "title": "Projet Sprint 1",
+  "participantIds": [
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+  ]
 }
 ```
 
-**Réponse `201 Created` :**
+**Réponse `201 Created` (`TopicDTO`) :**
 ```json
 {
   "id": 42,
-  "embed_url": "https://chat.domain.local/embed/42"
+  "tenantId": "11111111-1111-4111-8111-111111111111",
+  "serviceName": "tasks",
+  "title": "Projet Sprint 1",
+  "participantIds": [
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+  ]
 }
 ```
 
-#### Étape 2 : Gestion des Participants
-Vous pouvez dynamiquement ajouter ou retirer des participants au fil de l'eau :
+### Étape 2 : Gérer les participants (Service-à-Service)
+
+En-tête requis : `x-service-key` (en-tête optionnel `X-Tenant-Id` pour scopage explicite par tenant).
 
 - **Ajouter des membres :**
   ```http
-  POST /api/v1/topics/42/participants
+  POST /api/chat/api/v1/topics/42/participants
   Content-Type: application/json
+  x-service-key: <SERVICE_API_KEY>
 
-  { "user_ids": [310, 412] }
+  {
+    "userIds": ["cccccccc-cccc-4ccc-8ccc-cccccccccccc"]
+  }
   ```
-- **Retirer un membre :**
+- **Retirer un membre** (expulse aussi immédiatement son socket du salon avec `REMOVED_FROM_TOPIC`) :
   ```http
-  DELETE /api/v1/topics/42/participants/108
+  DELETE /api/chat/api/v1/topics/42/participants/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+  x-service-key: <SERVICE_API_KEY>
   ```
 
 ---
 
-### 3. Intégration Côté Client / Application Hôte
+## 3. Intégration Côté Front / Application Hôte
 
-Deux modes d'intégration sont mis à disposition :
+### Option A : Widget clé en main (`<iframe>` + `postMessage`)
 
-#### Option A : Widget Clé en Main (`<iframe>`)
-Idéal pour intégrer le chat en quelques lignes sans développer d'interface.
-
-> 🔒 **Bonne pratique de sécurité :** Pour éviter toute fuite de jeton dans l'historique ou les logs d'URL, **ne passez jamais le JWT dans l'URL de l'iFrame**. Utilisez `window.postMessage` avec restriction stricte du domaine cible (`targetOrigin`).
+Ne transmettez **jamais** le JWT dans l'URL de l'iframe (le widget supprime tout paramètre `token` éventuel et l'ignore).
 
 ```html
-<!-- 1. Balise iFrame pointant sur l'embed_url -->
 <iframe
   id="chat-iframe"
-  src="https://chat.domain.local/embed/42"
+  src="http://localhost/api/chat/embed/?topicId=42"
   width="100%"
   height="600"
   style="border: none;"
@@ -92,147 +111,134 @@ Idéal pour intégrer le chat en quelques lignes sans développer d'interface.
 
 <script>
   const frame = document.getElementById('chat-iframe');
-  const CHAT_ORIGIN = 'https://chat.domain.local';
+  const CHAT_ORIGIN = 'http://localhost'; // Origine exacte du widget
 
-  // 2. Transmission du token JWT dès le chargement de l'iFrame
-  frame.addEventListener('load', () => {
-    const userJwt = "eyJhbGciOiJIUzI1Ni..."; // Jeton de session utilisateur émis par Identity
+  window.addEventListener('message', (event) => {
+    if (event.origin !== CHAT_ORIGIN || event.source !== frame.contentWindow) return;
 
-    frame.contentWindow.postMessage(
-      {
-        type: 'SET_AUTH_TOKEN',
-        token: userJwt
-      },
-      CHAT_ORIGIN
-    );
+    if (event.data?.type === 'CHAT_READY') {
+      frame.contentWindow.postMessage({ type: 'SET_AUTH_TOKEN', token: userAccessToken }, CHAT_ORIGIN);
+      frame.contentWindow.postMessage({ type: 'SET_TOPIC_INFO', topicId: 42, title: 'Projet Sprint 1' }, CHAT_ORIGIN);
+      frame.contentWindow.postMessage({
+        type: 'SET_ONLINE_USERS',
+        users: [{ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Amira' }]
+      }, CHAT_ORIGIN);
+    }
   });
 </script>
 ```
 
-#### Option B : Mode Headless (Client Socket.io personnalisé)
-Si votre application cliente dispose de sa propre UI (React, Vue, mobile, etc.), connectez-vous directement au gateway Socket.io :
+Voir [`CONTRACT.md`](./CONTRACT.md) pour la liste complète des messages `postMessage` (`SET_AUTH_TOKEN`, `SET_TOPIC_INFO`, `SET_ONLINE_USERS`, `CHAT_READY`, `CHAT_JOIN`, `CHAT_LEAVE`).
 
-```typescript
-import { io } from "socket.io-client";
+### Option B : Mode Headless (`socket.io-client` + REST)
 
-const socket = io("https://chat.domain.local", {
-  auth: {
-    token: "eyJhbGciOiJIUzI1Ni...", // Jeton JWT de l'utilisateur
-    topicId: 42
-  },
-  transports: ["websocket", "polling"]
+```js
+import { io } from 'socket.io-client';
+
+const socket = io('http://localhost', {
+  path: '/api/chat/socket.io',
+  auth: { token: userAccessToken },
 });
 
-// Écouter les messages entrants
-socket.on("new_message", (message) => {
-  console.log("Nouveau message :", message);
+socket.on('connect', () => {
+  socket.emit('join_topic', { topicId: 42 });
 });
 
-// Écouter les suppressions
-socket.on("message_deleted", ({ message_id }) => {
-  console.log("Message supprimé :", message_id);
+socket.on('room_joined', ({ topicId, history }) => {
+  console.log('Historique initial :', history);
+});
+
+socket.on('new_message', (message) => {
+  console.log('Nouveau message :', message);
+});
+
+socket.on('message_deleted', ({ topicId, messageId }) => {
+  console.log('Message supprimé :', messageId);
+});
+
+socket.on('error_event', ({ code, message }) => {
+  console.error('Erreur chat :', code, message);
 });
 
 // Envoyer un message
-function sendMessage(text) {
-  socket.emit("send_message", { content: text });
-}
+socket.emit('send_message', { topicId: 42, content: 'Bonjour !' });
+
+// Supprimer son propre message
+socket.emit('delete_message', { topicId: 42, messageId: 10 });
 ```
 
 ---
 
-## 📡 Synthèse des Interfaces
+## 4. Référence des Interfaces
 
-### Endpoints REST (Fastify)
-La documentation OpenAPI / Swagger interactive complète est consultable sur **`/docs`**.
+*(Sous Traefik avec `BASE_PATH=/api/chat`, toutes les routes sont préfixées par `/api/chat`. En mode solo sans `BASE_PATH`, elles sont montées à la racine.)*
 
-| Méthode | Route | Description |
-| :--- | :--- | :--- |
-| `POST` | `/api/v1/topics` | Création d'un salon (`service_name`, `title`, `participant_ids`) |
-| `POST` | `/api/v1/topics/:id/participants` | Ajout d'utilisateurs (`user_ids`) |
-| `DELETE` | `/api/v1/topics/:id/participants/:uid` | Retrait d'un utilisateur du salon |
-| `GET` | `/api/v1/topics/:id/messages` | Récupération de l'historique (`limit`, `before_id`) |
-| `DELETE` | `/api/v1/messages/:id` | Suppression logique d'un message (*Soft Delete*) |
+### Endpoints REST (Swagger UI sur `/api/chat/docs` ou `/docs`)
 
-### Événements Temps Réel (Socket.io)
-- **Handshake :** Initialisé sur `/socket.io/` avec vérification stricte : l'utilisateur doit être participant du salon demandé.
-- **Client $\rightarrow$ Serveur :**
-  - `send_message` : `{ content: string }`
-  - `delete_message` : `{ message_id: number }` (seul l'auteur peut supprimer son message)
-- **Serveur $\rightarrow$ Room (`topic_<id>`) :**
-  - `new_message` : `{ id, topic_id, sender_id, content, created_at }`
-  - `message_deleted` : `{ message_id }`
+| Méthode | Route | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/health` | Public | État du serveur et ping PostgreSQL (`/api/chat/health` + `/health`) |
+| `POST` | `/api/v1/topics` | `x-service-key` | Crée un salon (`tenantId`, `serviceName`, `title`, `participantIds`) |
+| `POST` | `/api/v1/topics/:topicId/participants` | `x-service-key` | Ajoute des participants (`userIds`) |
+| `DELETE` | `/api/v1/topics/:topicId/participants/:userId` | `x-service-key` | Retire un participant et l'expulse du salon Socket.io |
+| `GET` | `/api/v1/topics/:topicId/messages` | `Bearer <jwt>` | Historique paginé (`limit` 1..100, `beforeId`) |
+| `DELETE` | `/api/v1/messages/:messageId` | `Bearer <jwt>` | Suppression logique (auteur uniquement) + broadcast `message_deleted` |
+
+### Événements Socket.io
+
+- **Client -> Serveur :** `join_topic({ topicId })`, `send_message({ topicId, content })`, `delete_message({ topicId, messageId })`
+- **Serveur -> Client :** `room_joined({ topicId, history })`, `new_message(MessageDTO)`, `message_deleted({ topicId, messageId })`, `error_event({ code, message })`
 
 ---
 
-## 💻 Développement & Déploiement Local
+## 5. Variables d'environnement principales
+
+| Variable | Exemple (ODC Campus Docker) | Description |
+| :--- | :--- | :--- |
+| `PORT` | `4007` | Port HTTP d'écoute (défaut `3000`) |
+| `BASE_PATH` | `/api/chat` | Préfixe de montage sans `stripPrefix` (vide en mode solo) |
+| `DATABASE_URL` | `postgresql://odc:odc@postgres:5432/odc_campus?schema=chat` | Connexion PostgreSQL (schéma isolé `chat`) |
+| `SERVICE_API_KEY` | `dev-chat-service-key` | Clé partagée `x-service-key` pour la gestion des salons |
+| `JWT_JWKS_URL` | `http://identity:4001/api/identity/.well-known/jwks.json` | Endpoint JWKS d'`identity` (**obligatoire en prod**) |
+| `JWT_ISSUER` | `http://localhost/api/identity` | Claim `iss` attendue dans les JWT |
+| `JWT_AUDIENCE` | `odc-campus` | Claim `aud` attendue dans les JWT |
+| `JWT_SECRET` | — | Fallback `HS256` hors production si `JWT_JWKS_URL` est absent |
+| `RABBITMQ_URL` | `amqp://rabbitmq:5672` | Bus `odc.events` (optionnel en dev solo) |
+| `ALLOWED_ORIGINS` | `http://localhost` | Origines autorisées pour CORS et CSP `frame-ancestors` |
+
+---
+
+## 6. Développement Local (Mode Solo)
 
 ### Prérequis
-- **Node.js** >= 20.x
-- **Docker** & **Docker Compose** (ou une instance **PostgreSQL** >= 15.x locale)
-- **npm**
+- Node.js >= 20.x, npm, Docker (ou PostgreSQL >= 15.x)
 
-### 1. Installation des dépendances
+### Installation & Base de données
 ```bash
-# Dépendances du micro-service backend et du widget client
 npm install
 npm --prefix client install
-```
-
-### 2. Démarrage de la base de données (Docker)
-Un fichier `docker-compose.yml` est fourni pour lancer rapidement la base PostgreSQL dédiée. Elle est exposée sur le port **5433** de l'hôte afin d'éviter tout conflit avec une éventuelle instance PostgreSQL locale sur le port 5432 :
-
-```bash
-# Démarrer le conteneur PostgreSQL en arrière-plan
-docker compose up -d
-
-# Vérifier l'état du conteneur
-docker compose ps
-```
-
-> 💡 Pour arrêter le conteneur tout en conservant les données (volume `chat_pgdata`) : `docker compose down`.
-
-### 3. Configuration (`.env`)
-```bash
 cp .env.example .env
-```
-Renseignez les variables requises :
-- `PORT` : Port du serveur HTTP (ex. `3000`).
-- `DATABASE_URL` : Chaîne de connexion PostgreSQL. Si vous utilisez le service Docker fourni :
-  ```env
-  DATABASE_URL="postgresql://chat_user:chat_db@localhost:5433/chat_user?schema=public"
-  ```
-- `JWT_SECRET` : Clé secrète partagée avec le service Identity pour la validation des jetons.
-- `ALLOWED_ORIGINS` : Origines autorisées pour les requêtes CORS et l'en-tête CSP `frame-ancestors`.
+cp client/.env.example client/.env.local
 
-### 4. Base de données & Migrations (Prisma)
-Une fois la base de données accessible :
+docker compose up -d
+npx prisma migrate deploy --config=prisma7.config.ts
+npx prisma generate --config=prisma7.config.ts
+```
+
+### Tests & Build
 ```bash
-npx prisma migrate dev --name init
-npx prisma generate
+npm test                                # Suite backend (tsx --test)
+node --test client/src/lib/*.test.js    # Tests unitaires widget
+npm --prefix client run lint            # Lint frontend (oxlint)
+npm run build                           # Compile TypeScript + build widget dans public/
 ```
 
-### 5. Exécution des Tests Automatisés
-> ⚠️ Les tests d'intégration nécessitent que la base de données PostgreSQL soit préalablement démarrée (`docker compose up -d`).
-
+### Lancement
 ```bash
-npm test
+npm run dev                             # Backend Fastify + Socket.io sur :3000
+npm --prefix client run dev             # Vite dev server sur :5173 (proxy /api et /socket.io)
+npm run tokens                          # Génère des JWT HS256 de dev avec UUIDs pour host-preview
 ```
-Cette commande exécute automatiquement l'ensemble des suites de tests `*.test.ts` dans `src/tests/` via `tsx`.
 
-### 6. Démarrage
-```bash
-# Mode développement (Fastify avec rechargement à chaud)
-npm run dev
-
-# Démarrage du widget client en mode standalone (optionnel)
-npm --prefix client run dev
-```
-- API & Serveur : `http://localhost:3000`
-- Swagger UI interactif : `http://localhost:3000/docs`
-
-### 7. Build de Production
-```bash
-npm run build   # Compile le backend TypeScript et package le widget React
-npm start       # Démarre le serveur en production
-```
+- Host Preview (test manuel du widget) : `http://localhost:5173/embed/host-preview.html`
+- Swagger UI : `http://localhost:3000/docs`

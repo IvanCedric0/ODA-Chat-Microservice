@@ -24,9 +24,9 @@
         </label>
         <label>
           Participants en ligne (JSON)
-          <textarea id="online-users" rows="4" spellcheck="false">[{"id":10,"name":"Amira"},{"id":24,"name":"Noah"}]</textarea>
+          <textarea id="online-users" rows="4" spellcheck="false">[{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","name":"Amira"},{"id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","name":"Noah"}]</textarea>
         </label>
-        <p class="field-help">Les IDs doivent correspondre aux IDs numériques utilisés par le chat et par les JWT.</p>
+        <p class="field-help">Les IDs doivent etre de type UUID utilisés par le chat et par les JWT.</p>
         <div class="host-actions">
           <button type="submit">Lancer le chat</button>
           <button id="update-presence" type="button" class="secondary" disabled>

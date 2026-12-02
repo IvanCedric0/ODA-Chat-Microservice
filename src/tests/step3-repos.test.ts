@@ -4,6 +4,15 @@ import { topicRepository } from '../repositories/topic.repo.js';
 import { messageRepository } from '../repositories/message.repo.js';
 import { prisma } from '../config/prisma.js';
 
+const TENANT_A = '11111111-1111-4111-8111-111111111111';
+const TENANT_B = '22222222-2222-4222-8222-222222222222';
+const USER_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const USER_2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const USER_3 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const OUTSIDER_USER = '99999999-9999-4999-8999-999999999999';
+const PAGINATION_USER_1 = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const PAGINATION_USER_2 = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+
 describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageRepository)', () => {
   let createdTopicId: number;
   let firstMessageId: bigint;
@@ -38,13 +47,15 @@ describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageReposit
   describe('TopicRepository', () => {
     it('doit créer un salon avec participants imbriqués (createTopicWithParticipants)', async () => {
       const topic = await topicRepository.createTopicWithParticipants({
+        tenantId: TENANT_A,
         serviceName: 'forum',
         title: 'Salon Test Repositories',
-        participantIds: [1001, 1002]
+        participantIds: [USER_1, USER_2]
       });
 
       assert.ok(topic, 'Le topic doit être retourné');
       assert.ok(typeof topic.id === 'number' && topic.id > 0, 'Le topic doit avoir un ID numérique auto-incrémenté');
+      assert.strictEqual(topic.tenantId, TENANT_A);
       assert.strictEqual(topic.serviceName, 'forum');
       assert.strictEqual(topic.title, 'Salon Test Repositories');
 
@@ -55,11 +66,20 @@ describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageReposit
       assert.strictEqual(count, 2, 'Il doit y avoir exactement 2 participants créés');
     });
 
-    it('doit retrouver un salon par son ID (findTopicById)', async () => {
+    it('doit retrouver un salon par son ID et respecter le filtre tenantId (findTopicById)', async () => {
       const found = await topicRepository.findTopicById(createdTopicId);
       assert.ok(found, 'Le topic existant doit être retrouvé');
       assert.strictEqual(found?.id, createdTopicId);
       assert.strictEqual(found?.title, 'Salon Test Repositories');
+
+      const foundInTenantA = await topicRepository.findTopicById(createdTopicId, TENANT_A);
+      assert.ok(foundInTenantA, 'Le topic doit être retrouvé dans son propre tenant');
+
+      const foundInTenantB = await topicRepository.findTopicById(createdTopicId, TENANT_B);
+      assert.strictEqual(foundInTenantB, null, 'Un topic d\'un autre tenant doit retourner null');
+
+      const foundWithParticipantsTenantB = await topicRepository.findTopicByIdWithParticipants(createdTopicId, TENANT_B);
+      assert.strictEqual(foundWithParticipantsTenantB, null, 'findTopicByIdWithParticipants doit aussi isoler par tenant');
 
       // Test avec un ID inexistant
       const notFound = await topicRepository.findTopicById(999999);
@@ -67,34 +87,34 @@ describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageReposit
     });
 
     it('doit vérifier l\'appartenance d\'un utilisateur au salon (isParticipant)', async () => {
-      // 1001 et 1002 sont membres
-      const isMember1 = await topicRepository.isParticipant(createdTopicId, 1001);
-      const isMember2 = await topicRepository.isParticipant(createdTopicId, 1002);
-      assert.strictEqual(isMember1, true, 'L\'utilisateur 1001 doit être reconnu comme participant');
-      assert.strictEqual(isMember2, true, 'L\'utilisateur 1002 doit être reconnu comme participant');
+      // USER_1 et USER_2 sont membres
+      const isMember1 = await topicRepository.isParticipant(createdTopicId, USER_1);
+      const isMember2 = await topicRepository.isParticipant(createdTopicId, USER_2);
+      assert.strictEqual(isMember1, true, 'USER_1 doit être reconnu comme participant');
+      assert.strictEqual(isMember2, true, 'USER_2 doit être reconnu comme participant');
 
-      // 9999 n'est pas membre
-      const isNotMember = await topicRepository.isParticipant(createdTopicId, 9999);
+      // OUTSIDER_USER n'est pas membre
+      const isNotMember = await topicRepository.isParticipant(createdTopicId, OUTSIDER_USER);
       assert.strictEqual(isNotMember, false, 'Un utilisateur non inscrit doit retourner false');
     });
 
     it('doit ajouter des participants en ignorant les doublons sans planter (addParticipants avec skipDuplicates)', async () => {
-      // 1002 est déjà dans le salon, 1003 est nouveau
-      const result = await topicRepository.addParticipants(createdTopicId, [1002, 1003]);
+      // USER_2 est déjà dans le salon, USER_3 est nouveau
+      const result = await topicRepository.addParticipants(createdTopicId, [USER_2, USER_3]);
 
       assert.ok(result, 'L\'opération doit réussir sans lever d\'erreur P2002');
-      assert.strictEqual(result.count, 1, 'Seul 1 participant (1003) doit avoir été inséré');
+      assert.strictEqual(result.count, 1, 'Seul 1 participant (USER_3) doit avoir été inséré');
 
-      // Vérifier que 1003 est maintenant membre
-      const isMember3 = await topicRepository.isParticipant(createdTopicId, 1003);
-      assert.strictEqual(isMember3, true, 'Le nouveau membre 1003 doit être présent');
+      // Vérifier que USER_3 est maintenant membre
+      const isMember3 = await topicRepository.isParticipant(createdTopicId, USER_3);
+      assert.strictEqual(isMember3, true, 'Le nouveau membre USER_3 doit être présent');
     });
 
     it('doit supprimer un participant du salon (deleteParticipant)', async () => {
-      await topicRepository.deleteParticipant(createdTopicId, 1003);
+      await topicRepository.deleteParticipant(createdTopicId, USER_3);
 
-      const stillMember = await topicRepository.isParticipant(createdTopicId, 1003);
-      assert.strictEqual(stillMember, false, 'Le membre 1003 ne doit plus être dans le salon');
+      const stillMember = await topicRepository.isParticipant(createdTopicId, USER_3);
+      assert.strictEqual(stillMember, false, 'Le membre USER_3 ne doit plus être dans le salon');
     });
   });
 
@@ -103,7 +123,7 @@ describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageReposit
     it('doit créer et persister des messages (createMessage)', async () => {
       const msg1 = await messageRepository.createMessage({
         topicId: createdTopicId,
-        senderId: 1001,
+        senderId: USER_1,
         content: 'Premier message'
       });
       firstMessageId = msg1.id;
@@ -113,12 +133,14 @@ describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageReposit
         senderId: 1002,
         content: 'Deuxième message',
         replyToMessageId: Number(firstMessageId),
+        senderId: USER_2,
+        content: 'Deuxième message'
       });
       secondMessageId = msg2.id;
 
       const msg3 = await messageRepository.createMessage({
         topicId: createdTopicId,
-        senderId: 1001,
+        senderId: USER_1,
         content: 'Troisième message'
       });
       thirdMessageId = msg3.id;
@@ -133,7 +155,7 @@ describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageReposit
       const found = await messageRepository.findMessageById(firstMessageId);
       assert.ok(found, 'Le message doit être retrouvé');
       assert.strictEqual(found?.content, 'Premier message');
-      assert.strictEqual(found?.senderId, 1001);
+      assert.strictEqual(found?.senderId, USER_1);
 
       // ID inexistant
       const notFound = await messageRepository.findMessageById(99999999n);
@@ -182,22 +204,23 @@ describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageReposit
     it('doit paginer de façon déterministe sans sauter de message même avec des timestamps identiques (P1 fix)', async () => {
       // Salon dédié pour isoler complètement ce test des autres messages
       const dedicatedTopic = await topicRepository.createTopicWithParticipants({
+        tenantId: TENANT_A,
         serviceName: 'forum',
         title: 'Salon Dédié Test Pagination',
-        participantIds: [2001, 2002]
+        participantIds: [PAGINATION_USER_1, PAGINATION_USER_2]
       });
 
       try {
         const sameTimestamp = new Date('2026-11-20T12:00:00.000Z');
 
         const m1 = await prisma.message.create({
-          data: { topicId: dedicatedTopic.id, senderId: 2001, content: 'same-time-1', createdAt: sameTimestamp }
+          data: { topicId: dedicatedTopic.id, senderId: PAGINATION_USER_1, content: 'same-time-1', createdAt: sameTimestamp }
         });
         const m2 = await prisma.message.create({
-          data: { topicId: dedicatedTopic.id, senderId: 2001, content: 'same-time-2', createdAt: sameTimestamp }
+          data: { topicId: dedicatedTopic.id, senderId: PAGINATION_USER_1, content: 'same-time-2', createdAt: sameTimestamp }
         });
         const m3 = await prisma.message.create({
-          data: { topicId: dedicatedTopic.id, senderId: 2001, content: 'same-time-3', createdAt: sameTimestamp }
+          data: { topicId: dedicatedTopic.id, senderId: PAGINATION_USER_1, content: 'same-time-3', createdAt: sameTimestamp }
         });
 
         // Pagination page par page (limit: 1)

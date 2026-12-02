@@ -4,6 +4,10 @@ import { env } from '../config/env.js';
 import { prisma } from '../config/prisma.js';
 import type { MessageDTO, TopicDTO, ClientToServerEvents, ServerToClientEvents } from '../../shared/contracts.js';
 
+const TEST_TENANT_ID = '11111111-1111-4111-8111-111111111111';
+const USER_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const USER_2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
 describe('Vérification Étape 1 & 2 — Micro-service Chat', () => {
 
   // 1. Tests Configuration Environnement (Étape 2)
@@ -13,6 +17,8 @@ describe('Vérification Étape 1 & 2 — Micro-service Chat', () => {
       assert.ok(typeof env.port === 'string', 'env.port doit être une chaîne');
       assert.ok(typeof env.databaseUrl === 'string', 'env.databaseUrl doit être une chaîne');
       assert.ok(typeof env.nodeEnv === 'string', 'env.nodeEnv doit être une chaîne');
+      assert.ok(typeof env.jwtIssuer === 'string', 'env.jwtIssuer doit être une chaîne');
+      assert.ok(typeof env.jwtAudience === 'string', 'env.jwtAudience doit être une chaîne');
     });
 
     it('databaseUrl doit être une URL PostgreSQL valide', () => {
@@ -35,7 +41,7 @@ describe('Vérification Étape 1 & 2 — Micro-service Chat', () => {
       const mockMessage: MessageDTO = {
         id: 1,
         topicId: 42,
-        senderId: 108,
+        senderId: USER_1,
         content: 'Test message',
         isDeleted: false,
         createdAt: new Date().toISOString(),
@@ -44,13 +50,15 @@ describe('Vérification Étape 1 & 2 — Micro-service Chat', () => {
 
       const mockTopic: TopicDTO = {
         id: 42,
+        tenantId: TEST_TENANT_ID,
         serviceName: 'forum',
         title: 'Entraide',
-        participantIds: [108, 114]
+        participantIds: [USER_1, USER_2]
       };
 
       assert.strictEqual(mockMessage.content, 'Test message');
       assert.strictEqual(mockTopic.id, 42);
+      assert.strictEqual(mockTopic.tenantId, TEST_TENANT_ID);
       assert.strictEqual(mockTopic.participantIds.length, 2);
     });
 
@@ -111,12 +119,13 @@ describe('Vérification Étape 1 & 2 — Micro-service Chat', () => {
     it('doit pouvoir créer un Topic avec des Participants imbriqués (Cascade / Relations)', async () => {
       const topic = await prisma.topic.create({
         data: {
+          tenantId: TEST_TENANT_ID,
           serviceName: 'test_service',
           title: 'Salon de Test Automatisé',
           participants: {
             create: [
-              { userId: 9901 },
-              { userId: 9902 }
+              { userId: USER_1 },
+              { userId: USER_2 }
             ]
           }
         },
@@ -128,6 +137,7 @@ describe('Vérification Étape 1 & 2 — Micro-service Chat', () => {
       createdTopicId = topic.id;
 
       assert.ok(topic.id > 0, 'Le topic doit avoir un ID auto-incrémenté');
+      assert.strictEqual(topic.tenantId, TEST_TENANT_ID);
       assert.strictEqual(topic.serviceName, 'test_service');
       assert.strictEqual(topic.participants.length, 2, 'Les 2 participants doivent être créés');
     });
@@ -140,7 +150,7 @@ describe('Vérification Étape 1 & 2 — Micro-service Chat', () => {
           await prisma.topicParticipant.create({
             data: {
               topicId: createdTopicId!,
-              userId: 9901 // Déjà inséré lors du test précédent
+              userId: USER_1 // Déjà inséré lors du test précédent
             }
           });
         },
@@ -155,7 +165,7 @@ describe('Vérification Étape 1 & 2 — Micro-service Chat', () => {
       const message = await prisma.message.create({
         data: {
           topicId: createdTopicId!,
-          senderId: 9901,
+          senderId: USER_1,
           content: 'Ceci est un message de test'
         }
       });

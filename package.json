@@ -7,7 +7,8 @@
     "test": "tsx --test src/tests/*.test.ts",
     "dev": "tsx watch src/server.ts",
     "build": "tsc && npm --prefix client run build",
-    "start": "node dist/server.js"
+    "start": "node dist/src/server.js",
+    "tokens": "tsx src/scripts/dev-tokens.ts"
   },
   "keywords": [],
   "author": "",
@@ -20,14 +21,18 @@
     "@fastify/swagger-ui": "^6.1.4",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "amqplib": "^2.4.3",
     "dotenv": "^18.0.10",
     "fastify": "^5.12.8",
+    "jose": "^6.2.18",
     "jsonwebtoken": "^9.0.3",
     "lucide-react": "^1.86.0",
     "pg": "^8.23.1",
+    "prisma": "^7.10.1",
     "socket.io": "^4.8.4"
   },
   "devDependencies": {
+    "@types/amqplib": "^0.10.8",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^26.6.6",
     "@types/pg": "^8.23.1",

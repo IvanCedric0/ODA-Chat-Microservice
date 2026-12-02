@@ -1,74 +1,172 @@
-import { describe, it, beforeEach } from 'node:test';
+import http from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { describe, it, beforeEach, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import amqp from 'amqplib';
+import jwt from 'jsonwebtoken';
+import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
+import {
+  clearRevocationsForTesting,
+  configureRevocationStoreForTesting,
+  createJwtVerifier,
+  getRevocationCacheStatsForTesting,
+  loadRevocations,
+  pruneExpiredRevocationCache,
+  revokeSession,
+  verifyJwtToken,
+  type RevocationKind,
+  type RevocationRecord,
+} from '../services/auth.service.js';
+import { startIdentityEventsConsumer } from '../events/identity-events.consumer.js';
+import type { ChatServer } from '../sockets/socket.handler.js';
 import { MessageService } from '../services/message.service.js';
 import type { MessageRepository } from '../repositories/message.repo.js';
 import type { TopicRepository } from '../repositories/topic.repo.js';
 import type { Message } from '../generated/prisma/client.js';
 
-describe('Étape 4 : Tests Unitaires de MessageService (Fake Repositories & Spies)', () => {
-  // Compteurs d'appels pour vérifier que les méthodes ne sont JAMAIS appelées en cas de refus
-  let calls: {
-    findMessagesByTopic: number;
-    createMessage: number;
-    softDeleteMessage: number;
-    findMessageById: number;
-    isParticipant: number;
-    findTopicById: number;
-  };
+const TENANT_A = '11111111-1111-4111-8111-111111111111';
+const TENANT_B = '22222222-2222-4222-8222-222222222222';
+const USER_10 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const USER_20 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const USER_99 = '99999999-9999-4999-8999-999999999999';
 
-  // Données factices en mémoire
-  let fakeTopics: Map<number, { exists: boolean; participants: Set<number> }>;
-  let fakeMessages: Map<number, Message>;
-
-  // Faux TopicRepository
-  let fakeTopicRepo: Partial<TopicRepository>;
-  // Faux MessageRepository
-  let fakeMessageRepo: Partial<MessageRepository>;
-
-  let service: MessageService;
-
-  beforeEach(() => {
-    calls = {
-      findMessagesByTopic: 0,
-      createMessage: 0,
-      softDeleteMessage: 0,
-      findMessageById: 0,
-      isParticipant: 0,
-      findTopicById: 0,
+describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthService JWKS)', () => {
+  describe('MessageService (Fake Repositories & Spies)', () => {
+    let calls: {
+      findMessagesByTopic: number;
+      createMessage: number;
+      softDeleteMessage: number;
+      findMessageById: number;
+      isParticipant: number;
+      findTopicById: number;
     };
 
-    fakeTopics = new Map();
-    fakeMessages = new Map();
+    let fakeTopics: Map<number, { exists: boolean; tenantId: string; participants: Set<string> }>;
+    let fakeMessages: Map<number, Message>;
+    let fakeTopicRepo: Partial<TopicRepository>;
+    let fakeMessageRepo: Partial<MessageRepository>;
+    let service: MessageService;
 
-    // Configuration d'un salon de test (ID: 1) avec les membres 10 et 20
-    fakeTopics.set(1, {
-      exists: true,
-      participants: new Set([10, 20]),
+    beforeEach(() => {
+      calls = {
+        findMessagesByTopic: 0,
+        createMessage: 0,
+        softDeleteMessage: 0,
+        findMessageById: 0,
+        isParticipant: 0,
+        findTopicById: 0,
+      };
+
+      fakeTopics = new Map();
+      fakeMessages = new Map();
+
+      // Salon 1 rattaché à TENANT_A avec USER_10 et USER_20
+      fakeTopics.set(1, {
+        exists: true,
+        tenantId: TENANT_A,
+        participants: new Set([USER_10, USER_20]),
+      });
+
+      fakeTopicRepo = {
+        findTopicById: async (id: number, tenantId?: string) => {
+          calls.findTopicById++;
+          const topic = fakeTopics.get(id);
+          if (!topic || !topic.exists) return null;
+          if (tenantId && topic.tenantId !== tenantId) return null;
+          return {
+            id,
+            tenantId: topic.tenantId,
+            serviceName: 'forum',
+            title: 'Topic Test',
+            createdAt: new Date(),
+          };
+        },
+        isParticipant: async (topicId: number, userId: string) => {
+          calls.isParticipant++;
+          const topic = fakeTopics.get(topicId);
+          if (!topic) return false;
+          return topic.participants.has(userId);
+        },
+      };
+
+      fakeMessageRepo = {
+        findMessagesByTopic: async (query) => {
+          calls.findMessagesByTopic++;
+          return Array.from(fakeMessages.values()).filter((m) => m.topicId === query.topicId);
+        },
+        createMessage: async (input) => {
+          calls.createMessage++;
+          const newMsg: Message = {
+            id: BigInt(fakeMessages.size + 1),
+            topicId: input.topicId,
+            senderId: input.senderId,
+            content: input.content,
+            isDeleted: false,
+            createdAt: new Date(),
+          };
+          fakeMessages.set(Number(newMsg.id), newMsg);
+          return newMsg;
+        },
+        findMessageById: async (id: bigint | number) => {
+          calls.findMessageById++;
+          return fakeMessages.get(Number(id)) ?? null;
+        },
+        softDeleteMessage: async (id: bigint | number) => {
+          calls.softDeleteMessage++;
+          const msg = fakeMessages.get(Number(id));
+          if (!msg) throw new Error('Not found');
+          msg.isDeleted = true;
+          return msg;
+        },
+      };
+
+      service = new MessageService(
+        fakeMessageRepo as MessageRepository,
+        fakeTopicRepo as TopicRepository
+      );
     });
     fakeTopics.set(2, {
       exists: true,
       participants: new Set([10, 20]),
     });
 
-    fakeTopicRepo = {
-      findTopicById: async (id: number) => {
-        calls.findTopicById++;
-        const topic = fakeTopics.get(id);
-        if (!topic || !topic.exists) return null;
-        return {
-          id,
-          serviceName: 'forum',
-          title: 'Topic Test',
+    describe('Lecture d\'historique (getTopicMessages)', () => {
+      it('REFUS : l\'utilisateur non-participant ne doit pas pouvoir lire l\'historique et la méthode de lecture ne doit JAMAIS être appelée', async () => {
+        await assert.rejects(
+          () => service.getTopicMessages(1, USER_99, 50, undefined, TENANT_A),
+          /FORBIDDEN_NOT_PARTICIPANT/
+        );
+
+        assert.strictEqual(calls.findMessagesByTopic, 0);
+      });
+
+      it('REFUS : un utilisateur d\'un autre tenant ne doit pas accéder au salon (TOPIC_NOT_FOUND)', async () => {
+        await assert.rejects(
+          () => service.getTopicMessages(1, USER_10, 50, undefined, TENANT_B),
+          /TOPIC_NOT_FOUND/
+        );
+
+        assert.strictEqual(calls.findMessagesByTopic, 0);
+      });
+
+      it('REFUS : salon inexistant doit rejeter sans appeler la méthode de lecture', async () => {
+        await assert.rejects(
+          () => service.getTopicMessages(999, USER_10, 50, undefined, TENANT_A),
+          /TOPIC_NOT_FOUND/
+        );
+
+        assert.strictEqual(calls.findMessagesByTopic, 0);
+      });
+
+      it('AUTORISÉ : un membre légitime peut lire l\'historique', async () => {
+        fakeMessages.set(1, {
+          id: 1n,
+          topicId: 1,
+          senderId: USER_20,
+          content: 'Bienvenue dans le salon',
+          isDeleted: false,
           createdAt: new Date(),
-        };
-      },
-      isParticipant: async (topicId: number, userId: number) => {
-        calls.isParticipant++;
-        const topic = fakeTopics.get(topicId);
-        if (!topic) return false;
-        return topic.participants.has(userId);
-      },
-    };
+        });
 
     fakeMessageRepo = {
       findMessagesByTopic: async (query) => {
@@ -119,45 +217,184 @@ describe('Étape 4 : Tests Unitaires de MessageService (Fake Repositories & Spie
         return { ...msg, replyToMessage: null };
       },
     };
+        const messages = await service.getTopicMessages(1, USER_10, 50, undefined, TENANT_A);
 
-    // Injection des faux repositories dans le service
-    service = new MessageService(
-      fakeMessageRepo as MessageRepository,
-      fakeTopicRepo as TopicRepository
-    );
-  });
-
-  // ===========================================================================
-  // 1. LECTURE D'HISTORIQUE (getTopicMessages)
-  // ===========================================================================
-  describe('Lecture d\'historique (getTopicMessages)', () => {
-    it('REFUS : l\'utilisateur non-participant ne doit pas pouvoir lire l\'historique et la méthode de lecture ne doit JAMAIS être appelée', async () => {
-      // Utilisateur 99 n'est pas participant du topic 1
-      await assert.rejects(
-        () => service.getTopicMessages(1, 99, 50),
-        /FORBIDDEN_NOT_PARTICIPANT/
-      );
-
-      // Vérification stricte : le repo de lecture n'a JAMAIS été sollicité
-      assert.strictEqual(
-        calls.findMessagesByTopic,
-        0,
-        'findMessagesByTopic ne doit JAMAIS être appelé pour un non-participant'
-      );
+        assert.strictEqual(calls.findMessagesByTopic, 1);
+        assert.strictEqual(messages.length, 1);
+        assert.strictEqual(messages[0]?.content, 'Bienvenue dans le salon');
+        assert.strictEqual(messages[0]?.senderId, USER_20);
+        assert.strictEqual(typeof messages[0]?.id, 'number');
+      });
     });
 
-    it('REFUS : salon inexistant doit rejeter sans appeler la méthode de lecture', async () => {
-      // Salon 999 n'existe pas
-      await assert.rejects(
-        () => service.getTopicMessages(999, 10, 50),
-        /TOPIC_NOT_FOUND/
-      );
+    describe('Envoi de message (postMessage)', () => {
+      it('REFUS : l\'utilisateur non-participant ne peut pas envoyer et createMessage ne doit JAMAIS être appelé', async () => {
+        await assert.rejects(
+          () => service.postMessage(1, USER_99, 'Tentative non autorisée', TENANT_A),
+          /FORBIDDEN_NOT_PARTICIPANT/
+        );
 
-      assert.strictEqual(
-        calls.findMessagesByTopic,
-        0,
-        'findMessagesByTopic ne doit JAMAIS être appelé si le salon n\'existe pas'
-      );
+        assert.strictEqual(calls.createMessage, 0);
+      });
+
+      it('REFUS : envoi cross-tenant rejeté sans appeler createMessage', async () => {
+        await assert.rejects(
+          () => service.postMessage(1, USER_10, 'Cross tenant', TENANT_B),
+          /TOPIC_NOT_FOUND/
+        );
+
+        assert.strictEqual(calls.createMessage, 0);
+      });
+
+      it('REFUS : envoi dans un salon inexistant ne doit JAMAIS appeler createMessage', async () => {
+        await assert.rejects(
+          () => service.postMessage(999, USER_10, 'Message salon fantôme', TENANT_A),
+          /TOPIC_NOT_FOUND/
+        );
+
+        assert.strictEqual(calls.createMessage, 0);
+      });
+
+      it('REFUS : message vide ne doit pas passer la vérification et ne doit JAMAIS appeler createMessage', async () => {
+        await assert.rejects(
+          () => service.postMessage(1, USER_10, '    ', TENANT_A),
+          /EMPTY_MESSAGE/
+        );
+
+        assert.strictEqual(calls.createMessage, 0);
+      });
+
+      it('AUTORISÉ : un membre peut envoyer un message valide', async () => {
+        const dto = await service.postMessage(1, USER_10.toUpperCase(), '  Bonjour le monde !  ', TENANT_A);
+
+        assert.strictEqual(calls.createMessage, 1);
+        assert.strictEqual(dto.content, 'Bonjour le monde !');
+        assert.strictEqual(dto.senderId, USER_10);
+        assert.strictEqual(dto.isDeleted, false);
+      });
+    });
+
+    describe('Suppression de message (deleteMessage)', () => {
+      beforeEach(() => {
+        fakeMessages.set(42, {
+          id: 42n,
+          topicId: 1,
+          senderId: USER_10,
+          content: 'Mon message original',
+          isDeleted: false,
+          createdAt: new Date(),
+        });
+      });
+
+      it('REFUS : tentative de suppression par un autre utilisateur ne doit JAMAIS modifier le message', async () => {
+        await assert.rejects(
+          () => service.deleteMessage(42, USER_20, TENANT_A),
+          /FORBIDDEN_NOT_AUTHOR/
+        );
+
+        assert.strictEqual(calls.softDeleteMessage, 0);
+        assert.strictEqual(fakeMessages.get(42)?.isDeleted, false);
+      });
+
+      it('REFUS : tentative de suppression cross-tenant ne doit JAMAIS modifier le message', async () => {
+        await assert.rejects(
+          () => service.deleteMessage(42, USER_10, TENANT_B),
+          /MESSAGE_NOT_FOUND/
+        );
+
+        assert.strictEqual(calls.softDeleteMessage, 0);
+      });
+
+      it('REFUS : suppression d\'un message inexistant ne doit JAMAIS appeler softDeleteMessage', async () => {
+        await assert.rejects(
+          () => service.deleteMessage(9999, USER_10, TENANT_A),
+          /MESSAGE_NOT_FOUND/
+        );
+
+        assert.strictEqual(calls.softDeleteMessage, 0);
+      });
+
+      it('AUTORISÉ : l\'auteur légitime peut supprimer son propre message', async () => {
+        const result = await service.deleteMessage(42, USER_10, TENANT_A);
+
+        assert.strictEqual(calls.softDeleteMessage, 1);
+        assert.strictEqual(result.isDeleted, true);
+        assert.strictEqual(fakeMessages.get(42)?.isDeleted, true);
+      });
+    });
+  });
+
+  describe('AuthService RS256 + JWKS & Option A', () => {
+    const ISSUER = 'http://localhost/api/identity';
+    const AUDIENCE = 'odc-campus';
+
+    let server: http.Server;
+    let jwksUrl: string;
+    let currentJwks: { keys: JWK[] };
+    let primaryKey: { privateKey: CryptoKey; kid: string };
+    let rotatedKey: { privateKey: CryptoKey; kid: string; publicJwk: JWK };
+
+    async function makeRsaKey() {
+      const { publicKey, privateKey } = await generateKeyPair('RS256');
+      const jwk = await exportJWK(publicKey);
+      const kid = await calculateJwkThumbprint(jwk);
+      return {
+        privateKey,
+        kid,
+        publicJwk: { ...jwk, kid, alg: 'RS256', use: 'sig' } as JWK,
+      };
+    }
+
+    async function signIdentityJwt(
+      key: { privateKey: CryptoKey; kid: string },
+      claims: Record<string, unknown>,
+      opts?: { issuer?: string; audience?: string; typ?: string }
+    ) {
+      return new SignJWT({
+        sub: USER_10,
+        tid: TENANT_A,
+        tenant: 'demo',
+        roles: ['apprenant'],
+        perms: ['tasks:read'],
+        membership: 'ACADEMICIAN',
+        sid: randomUUID(),
+        client_id: 'demo-service',
+        token_use: 'access',
+        ...claims,
+      })
+        .setProtectedHeader({ alg: 'RS256', kid: key.kid, typ: opts?.typ ?? 'at+jwt' })
+        .setIssuer(opts?.issuer ?? ISSUER)
+        .setAudience(opts?.audience ?? AUDIENCE)
+        .setIssuedAt()
+        .setExpirationTime('15m')
+        .sign(key.privateKey);
+    }
+
+    before(async () => {
+      const k1 = await makeRsaKey();
+      const k2 = await makeRsaKey();
+      primaryKey = { privateKey: k1.privateKey, kid: k1.kid };
+      rotatedKey = k2;
+      currentJwks = { keys: [k1.publicJwk] };
+
+      server = http.createServer((req, res) => {
+        if (req.url === '/.well-known/jwks.json') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(currentJwks));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') throw new Error('Invalid test server address');
+      jwksUrl = `http://127.0.0.1:${addr.port}/.well-known/jwks.json`;
+    });
+
+    after(async () => {
+      await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
     });
 
     it('AUTORISÉ : un membre légitime peut lire l\'historique', async () => {
@@ -170,70 +407,119 @@ describe('Étape 4 : Tests Unitaires de MessageService (Fake Repositories & Spie
         isDeleted: false,
         createdAt: new Date(),
         replyToMessageId: null,
+    it('valide un token RS256 via JWKS et normalise les UUID en minuscules', async () => {
+      const verify = createJwtVerifier({
+        nodeEnv: 'production',
+        jwtJwksUrl: jwksUrl,
+        jwtIssuer: ISSUER,
+        jwtAudience: AUDIENCE,
       });
 
-      // Utilisateur 10 est membre du salon 1
-      const messages = await service.getTopicMessages(1, 10, 50);
+      const sid = randomUUID().toUpperCase();
+      const token = await signIdentityJwt(primaryKey, {
+        sub: USER_10.toUpperCase(),
+        tid: TENANT_A.toUpperCase(),
+        sid,
+      });
 
-      assert.strictEqual(calls.findMessagesByTopic, 1, 'findMessagesByTopic doit être appelé exactement 1 fois');
-      assert.strictEqual(messages.length, 1);
-      assert.strictEqual(messages[0]?.content, 'Bienvenue dans le salon');
-      assert.strictEqual(typeof messages[0]?.id, 'number', 'L\'ID doit être converti en number dans le DTO');
-    });
-  });
-
-  // ===========================================================================
-  // 2. ENVOI DE MESSAGE (postMessage)
-  // ===========================================================================
-  describe('Envoi de message (postMessage)', () => {
-    it('REFUS : l\'utilisateur non-participant ne peut pas envoyer et createMessage ne doit JAMAIS être appelé', async () => {
-      // Utilisateur 99 tente d'envoyer dans le topic 1
-      await assert.rejects(
-        () => service.postMessage(1, 99, 'Tentative non autorisée'),
-        /FORBIDDEN_NOT_PARTICIPANT/
-      );
-
-      assert.strictEqual(
-        calls.createMessage,
-        0,
-        'createMessage ne doit JAMAIS être appelé pour un non-participant'
-      );
+      const user = await verify(token);
+      assert.ok(user);
+      assert.strictEqual(user.userId, USER_10);
+      assert.strictEqual(user.tenantId, TENANT_A);
+      assert.strictEqual(user.sessionId, sid.toLowerCase());
+      assert.strictEqual(user.membership, 'ACADEMICIAN');
     });
 
-    it('REFUS : envoi dans un salon inexistant ne doit JAMAIS appeler createMessage', async () => {
-      await assert.rejects(
-        () => service.postMessage(999, 10, 'Message salon fantôme'),
-        /TOPIC_NOT_FOUND/
-      );
+    it('rejette un mauvais issuer, une mauvaise audience, un client_credentials ou des claims non-UUID', async () => {
+      const verify = createJwtVerifier({
+        nodeEnv: 'production',
+        jwtJwksUrl: jwksUrl,
+        jwtIssuer: ISSUER,
+        jwtAudience: AUDIENCE,
+      });
 
-      assert.strictEqual(
-        calls.createMessage,
-        0,
-        'createMessage ne doit JAMAIS être appelé si le salon n\'existe pas'
-      );
+      const badIss = await signIdentityJwt(primaryKey, {}, { issuer: 'http://evil.local' });
+      const badAud = await signIdentityJwt(primaryKey, {}, { audience: 'other-app' });
+      const clientCreds = await signIdentityJwt(primaryKey, { sub: 'tasks-svc', client_id: 'tasks-svc' });
+      const badSub = await signIdentityJwt(primaryKey, { sub: '12345' });
+      const missingTid = await signIdentityJwt(primaryKey, { tid: undefined });
+
+      assert.strictEqual(await verify(badIss), null);
+      assert.strictEqual(await verify(badAud), null);
+      assert.strictEqual(await verify(clientCreds), null);
+      assert.strictEqual(await verify(badSub), null);
+      assert.strictEqual(await verify(missingTid), null);
     });
 
-    it('REFUS : message vide ne doit pas passer la vérification et ne doit JAMAIS appeler createMessage', async () => {
-      await assert.rejects(
-        () => service.postMessage(1, 10, '    '),
-        /EMPTY_MESSAGE/
-      );
+    it('lève FORBIDDEN_VISITOR pour un compte VISITOR (sauf pfa=true)', async () => {
+      const verify = createJwtVerifier({
+        nodeEnv: 'production',
+        jwtJwksUrl: jwksUrl,
+        jwtIssuer: ISSUER,
+        jwtAudience: AUDIENCE,
+      });
 
-      assert.strictEqual(
-        calls.createMessage,
-        0,
-        'createMessage ne doit JAMAIS être appelé pour un contenu vide'
-      );
+      const visitorToken = await signIdentityJwt(primaryKey, { membership: 'VISITOR', pfa: false });
+      await assert.rejects(() => verify(visitorToken), /FORBIDDEN_VISITOR/);
+
+      const pfaToken = await signIdentityJwt(primaryKey, { membership: 'VISITOR', pfa: true });
+      const admin = await verify(pfaToken);
+      assert.strictEqual(admin?.isPlatformAdmin, true);
     });
 
-    it('AUTORISÉ : un membre peut envoyer un message valide', async () => {
-      // Utilisateur 10 envoie un message dans le topic 1
-      const dto = await service.postMessage(1, 10, '  Bonjour le monde !  ');
+    it('recharge le JWKS automatiquement lors d\'une rotation de kid', async () => {
+      const verify = createJwtVerifier({
+        nodeEnv: 'production',
+        jwtJwksUrl: jwksUrl,
+        jwtIssuer: ISSUER,
+        jwtAudience: AUDIENCE,
+        jwksCooldownMs: 0,
+      });
 
-      assert.strictEqual(calls.createMessage, 1, 'createMessage doit être appelé exactement 1 fois');
-      assert.strictEqual(dto.content, 'Bonjour le monde !', 'Le message doit être nettoyé avec trim()');
-      assert.strictEqual(dto.senderId, 10);
-      assert.strictEqual(dto.isDeleted, false);
+      // 1. Premier appel avec la clé initiale pour mettre en cache le JWKS
+      const firstToken = await signIdentityJwt(primaryKey, {});
+      assert.ok(await verify(firstToken));
+
+      // 2. Rotation côté identity : nouvelle clé exposée sur /.well-known/jwks.json
+      currentJwks = {
+        keys: [rotatedKey.publicJwk],
+      };
+
+      const rotatedToken = await signIdentityJwt(rotatedKey, {});
+      const user = await verify(rotatedToken);
+      assert.ok(user);
+      assert.strictEqual(user.userId, USER_10);
+    });
+
+    it('Option A : autorise le fallback HS256 hors production uniquement', async () => {
+      const hsSecret = 'unit-test-hs256-secret';
+      const devVerify = createJwtVerifier({
+        nodeEnv: 'development',
+        jwtSecret: hsSecret,
+        jwtIssuer: ISSUER,
+        jwtAudience: AUDIENCE,
+      });
+      const prodVerify = createJwtVerifier({
+        nodeEnv: 'production',
+        jwtSecret: hsSecret,
+        jwtIssuer: ISSUER,
+        jwtAudience: AUDIENCE,
+      });
+
+      const hsToken = jwt.sign(
+        {
+          sub: USER_10,
+          tid: TENANT_A,
+          membership: 'ACADEMICIAN',
+          token_use: 'access',
+          client_id: 'dev',
+        },
+        hsSecret,
+        { expiresIn: '1h' }
+      );
+
+      assert.strictEqual((await devVerify(hsToken))?.userId, USER_10);
+      assert.strictEqual(await prodVerify(hsToken), null);
     });
 
     it('persists a reply reference and rejects a message from another topic', async () => {
@@ -290,38 +576,338 @@ describe('Étape 4 : Tests Unitaires de MessageService (Fake Repositories & Spie
         isDeleted: false,
         createdAt: new Date(),
         replyToMessageId: null,
+  describe('IdentityEventsConsumer (RabbitMQ retry & reconnect)', () => {
+    const persisted = new Map<string, RevocationRecord>();
+    let failUpsert = false;
+    let blockUpsertPromise: Promise<void> | null = null;
+    let removeCalls = 0;
+
+    before(() => {
+      configureRevocationStoreForTesting({
+        async upsert(kind: RevocationKind, targetId: string, expiresAt: Date) {
+          if (blockUpsertPromise) await blockUpsertPromise;
+          if (failUpsert) throw new Error('DB_UNAVAILABLE');
+          persisted.set(`${kind}:${targetId}`, { kind, targetId, expiresAt });
+        },
+        async remove(kind: RevocationKind, targetId: string) {
+          removeCalls++;
+          persisted.delete(`${kind}:${targetId}`);
+        },
+        async loadActive(now: Date) {
+          for (const [key, row] of persisted.entries()) {
+            if (row.expiresAt <= now) persisted.delete(key);
+          }
+          return [...persisted.values()];
+        },
+        async clearAll() {
+          persisted.clear();
+        },
       });
     });
 
-    it('REFUS : tentative de suppression par un autre utilisateur ne doit JAMAIS modifier le message', async () => {
-      // Utilisateur 20 (ou 99) tente de supprimer le message 42 écrit par 10
-      await assert.rejects(
-        () => service.deleteMessage(42, 20),
-        /FORBIDDEN_NOT_AUTHOR/
-      );
-
-      // Vérification stricte : softDeleteMessage n'a JAMAIS été appelé
-      assert.strictEqual(
-        calls.softDeleteMessage,
-        0,
-        'softDeleteMessage ne doit JAMAIS être appelé si l\'utilisateur n\'est pas l\'auteur'
-      );
-
-      // Le message en mémoire n'a pas été altéré
-      assert.strictEqual(fakeMessages.get(42)?.isDeleted, false);
+    after(async () => {
+      failUpsert = false;
+      blockUpsertPromise = null;
+      await clearRevocationsForTesting();
+      configureRevocationStoreForTesting();
     });
 
-    it('REFUS : suppression d\'un message inexistant ne doit JAMAIS appeler softDeleteMessage', async () => {
-      await assert.rejects(
-        () => service.deleteMessage(9999, 10),
-        /MESSAGE_NOT_FOUND/
-      );
+    it('retourne null quand RABBITMQ_URL est absent', async () => {
+      const fakeIo = { fetchSockets: async () => [] } as unknown as ChatServer;
+      const handle = await startIdentityEventsConsumer(fakeIo, undefined, '');
+      assert.strictEqual(handle, null);
+    });
 
-      assert.strictEqual(
-        calls.softDeleteMessage,
-        0,
-        'softDeleteMessage ne doit JAMAIS être appelé pour un message inexistant'
+    it('réessaie après échec initial, traite session_revoked et reconnecte sur coupure', async (t) => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+
+      const sessionId = randomUUID().toLowerCase();
+      let disconnected = false;
+      const fakeIo = {
+        fetchSockets: async () => [
+          {
+            data: { userId: USER_10, tenantId: TENANT_A, sessionId },
+            emit: () => undefined,
+            disconnect: () => {
+              disconnected = true;
+            },
+          },
+        ],
+      } as unknown as ChatServer;
+
+      let connectCalls = 0;
+      let consumeHandler: ((msg: any) => void) | null = null;
+      let closeListener: (() => void) | null = null;
+      let channelCloseListener: (() => void) | null = null;
+
+      t.mock.method(amqp, 'connect', async () => {
+        connectCalls++;
+        if (connectCalls === 1) throw new Error('ECONNREFUSED');
+        const channel = {
+          on: (event: string, cb: () => void) => {
+            if (event === 'close') channelCloseListener = cb;
+          },
+          assertExchange: async () => undefined,
+          assertQueue: async () => ({ queue: 'chat.identity-events' }),
+          bindQueue: async () => undefined,
+          consume: async (_q: string, handler: (msg: any) => void) => {
+            consumeHandler = handler;
+          },
+          ack: () => undefined,
+          nack: () => undefined,
+        };
+        return {
+          on: (event: string, cb: () => void) => {
+            if (event === 'close') closeListener = cb;
+          },
+          createChannel: async () => channel,
+          close: async () => undefined,
+        } as any;
+      });
+
+      const handle = await startIdentityEventsConsumer(fakeIo, undefined, 'amqp://127.0.0.1:5672');
+      assert.ok(handle);
+      assert.strictEqual(connectCalls, 1);
+
+      t.mock.timers.tick(5000);
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(connectCalls, 2);
+      assert.ok(consumeHandler);
+
+      (consumeHandler as (msg: any) => void)({
+        content: Buffer.from(JSON.stringify({
+          type: 'identity.session_revoked',
+          payload: { session_id: sessionId.toUpperCase(), user_id: USER_10, reason: 'admin_revoked' },
+        })),
+        fields: { routingKey: 'identity.session_revoked' },
+      });
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(disconnected, true);
+
+      // Le sid révoqué doit désormais être rejeté par verifyJwtToken (même avec un JWT valide)
+      const revokedToken = jwt.sign(
+        { sub: USER_10, tid: TENANT_A, sid: sessionId, membership: 'ACADEMICIAN', token_use: 'access', client_id: 'dev' },
+        process.env.JWT_SECRET || 'dev-secret',
       );
+      if (!process.env.JWT_JWKS_URL) {
+        assert.strictEqual(await verifyJwtToken(revokedToken), null);
+      }
+
+      // Annulation du consumer (msg = null) -> relance une connexion
+      (consumeHandler as (msg: any) => void)(null);
+      t.mock.timers.tick(5000);
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(connectCalls, 3);
+
+      // Fermeture du canal -> relance une connexion
+      (channelCloseListener as (() => void) | null)?.();
+      t.mock.timers.tick(5000);
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(connectCalls, 4);
+
+      // Fermeture de la connexion -> relance une connexion
+      (closeListener as (() => void) | null)?.();
+      t.mock.timers.tick(5000);
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(connectCalls, 5);
+
+      await handle.close();
+    });
+
+    it("maintient le blocage d'un utilisateur désactivé même après un événement membership ACADEMICIAN", async (t) => {
+      await clearRevocationsForTesting();
+      let disconnectedCount = 0;
+      const fakeIo = {
+        fetchSockets: async () => [
+          {
+            data: { userId: USER_10, tenantId: TENANT_A },
+            emit: () => undefined,
+            disconnect: () => {
+              disconnectedCount++;
+            },
+          },
+        ],
+      } as unknown as ChatServer;
+      let consumeHandler: ((msg: any) => void) | null = null;
+      let ackCalls = 0;
+      let nackRequeueCalls = 0;
+      let nackDropCalls = 0;
+
+      t.mock.method(amqp, 'connect', async () => ({
+        on: () => undefined,
+        createChannel: async () => ({
+          on: () => undefined,
+          assertExchange: async () => undefined,
+          assertQueue: async () => ({ queue: 'chat.identity-events' }),
+          bindQueue: async () => undefined,
+          consume: async (_q: string, handler: (msg: any) => void) => {
+            consumeHandler = handler;
+          },
+          ack: () => {
+            ackCalls++;
+          },
+          nack: (_msg: any, _allUpTo?: boolean, requeue?: boolean) => {
+            if (requeue) nackRequeueCalls++;
+            else nackDropCalls++;
+          },
+        }),
+        close: async () => undefined,
+      }) as any);
+
+      const handle = await startIdentityEventsConsumer(fakeIo, undefined, 'amqp://127.0.0.1:5672');
+      assert.ok(handle);
+      assert.ok(consumeHandler);
+
+      const hsSecret = 'unit-test-revocation-secret';
+      const verify = createJwtVerifier({
+        nodeEnv: 'development',
+        jwtSecret: hsSecret,
+        jwtIssuer: 'https://auth.odc.test',
+        jwtAudience: 'odc-services',
+      });
+      const signForUser = (userId: string) =>
+        jwt.sign(
+          { sub: userId, tid: TENANT_A, membership: 'ACADEMICIAN', token_use: 'access', client_id: 'dev' },
+          hsSecret,
+        );
+
+      const emitEvent = async (type: string, payload: Record<string, unknown>) => {
+        (consumeHandler as (msg: any) => void)({
+          content: Buffer.from(JSON.stringify({ type, payload })),
+          fields: { routingKey: type },
+        });
+        await new Promise((r) => setImmediate(r));
+      };
+
+      // -1. JSON valide mais non-objet (null / []) -> nack sans requeue, pas de crash
+      for (const raw of ['null', '[]']) {
+        (consumeHandler as (msg: any) => void)({
+          content: Buffer.from(raw),
+          fields: { routingKey: 'identity.user_disabled' },
+        });
+        await new Promise((r) => setImmediate(r));
+      }
+      assert.strictEqual(nackDropCalls, 2);
+      assert.strictEqual(ackCalls, 0);
+      assert.strictEqual(nackRequeueCalls, 0);
+
+      // 0. Échec de persistance -> déconnecte et bloque localement malgré l'erreur DB, mais nack(requeue=true)
+      const disabledToken = signForUser(USER_10);
+      failUpsert = true;
+      await emitEvent('identity.user_disabled', { user_id: USER_10 });
+      assert.strictEqual(disconnectedCount, 1);
+      assert.strictEqual(await verify(disabledToken), null);
+      assert.strictEqual(nackRequeueCalls, 1);
+      assert.strictEqual(ackCalls, 0);
+      failUpsert = false;
+
+      // 1. Re-livraison réussie puis membership ACADEMICIAN -> reste bloqué
+      await emitEvent('identity.user_disabled', { user_id: USER_10 });
+      assert.strictEqual(ackCalls, 1);
+      assert.strictEqual(await verify(disabledToken), null);
+
+      await emitEvent('identity.user_membership_changed', { user_id: USER_10, membership: 'ACADEMICIAN' });
+      assert.strictEqual(await verify(disabledToken), null);
+
+      // Simule un redémarrage (restauration depuis le store persistant)
+      await loadRevocations();
+      assert.strictEqual(await verify(disabledToken), null);
+
+      // 2. Utilisateur uniquement rétrogradé VISITOR puis promu ACADEMICIAN -> débloqué
+      const membershipToken = signForUser(USER_20);
+      await emitEvent('identity.user_membership_changed', { user_id: USER_20, membership: 'VISITOR' });
+      assert.strictEqual(await verify(membershipToken), null);
+
+      await emitEvent('identity.user_membership_changed', { user_id: USER_20, membership: 'ACADEMICIAN' });
+      assert.strictEqual((await verify(membershipToken))?.userId, USER_20);
+
+      await handle.close();
+    });
+
+    it('purge les révocations expirées sans qu’elles soient revérifiées', async () => {
+      await clearRevocationsForTesting();
+      const expiredSession = randomUUID();
+      const activeSession = randomUUID();
+
+      await revokeSession(expiredSession, 10);
+      await revokeSession(activeSession, 60_000);
+      assert.strictEqual(getRevocationCacheStatsForTesting().session, 2);
+
+      pruneExpiredRevocationCache(Date.now() + 50);
+      assert.strictEqual(getRevocationCacheStatsForTesting().session, 1);
+    });
+
+    it('sérialise les événements du même utilisateur pour éviter qu’un VISITOR lent n’écrase un ACADEMICIAN plus récent', async (t) => {
+      await clearRevocationsForTesting();
+      removeCalls = 0;
+      const fakeIo = { fetchSockets: async () => [] } as unknown as ChatServer;
+      let consumeHandler: ((msg: any) => void) | null = null;
+      let ackCalls = 0;
+
+      t.mock.method(amqp, 'connect', async () => ({
+        on: () => undefined,
+        createChannel: async () => ({
+          on: () => undefined,
+          assertExchange: async () => undefined,
+          assertQueue: async () => ({ queue: 'chat.identity-events' }),
+          bindQueue: async () => undefined,
+          consume: async (_q: string, handler: (msg: any) => void) => {
+            consumeHandler = handler;
+          },
+          ack: () => {
+            ackCalls++;
+          },
+          nack: () => undefined,
+        }),
+        close: async () => undefined,
+      }) as any);
+
+      const handle = await startIdentityEventsConsumer(fakeIo, undefined, 'amqp://127.0.0.1:5672');
+      assert.ok(handle);
+      assert.ok(consumeHandler);
+
+      let releaseVisitorWrite!: () => void;
+      blockUpsertPromise = new Promise<void>((resolve) => {
+        releaseVisitorWrite = resolve;
+      });
+
+      const dispatch = (type: string, payload: Record<string, unknown>) => {
+        (consumeHandler as (msg: any) => void)({
+          content: Buffer.from(JSON.stringify({ type, payload })),
+          fields: { routingKey: type },
+        });
+      };
+
+      // Déclenche VISITOR (bloqué sur l'écriture DB) puis ACADEMICIAN immédiatement après
+      dispatch('identity.user_membership_changed', { user_id: USER_20, membership: 'VISITOR' });
+      await new Promise((r) => setImmediate(r));
+      dispatch('identity.user_membership_changed', { user_id: USER_20, membership: 'ACADEMICIAN' });
+      await new Promise((r) => setImmediate(r));
+
+      // ACADEMICIAN doit attendre la fin de VISITOR avant de nettoyer
+      assert.strictEqual(removeCalls, 0);
+      assert.strictEqual(ackCalls, 0);
+
+      blockUpsertPromise = null;
+      releaseVisitorWrite();
+      await new Promise((r) => setTimeout(r, 20));
+
+      assert.strictEqual(removeCalls, 1);
+      assert.strictEqual(ackCalls, 2);
+
+      const verify = createJwtVerifier({
+        nodeEnv: 'development',
+        jwtSecret: 'unit-test-order-secret',
+        jwtIssuer: 'https://auth.odc.test',
+        jwtAudience: 'odc-services',
+      });
+      const token = jwt.sign(
+        { sub: USER_20, tid: TENANT_A, membership: 'ACADEMICIAN', token_use: 'access', client_id: 'dev' },
+        'unit-test-order-secret',
+      );
+      assert.strictEqual((await verify(token))?.userId, USER_20);
+
+      await handle.close();
     });
 
     it('REFUS : le topic fourni doit correspondre au topic du message', async () => {
@@ -337,10 +923,89 @@ describe('Étape 4 : Tests Unitaires de MessageService (Fake Repositories & Spie
     it('AUTORISÉ : l\'auteur légitime peut supprimer son propre message', async () => {
       // Utilisateur 10 supprime son propre message 42
       const result = await service.deleteMessage(42, 10);
+    it('révoque et déconnecte immédiatement une seconde session sans attendre une écriture lente de la première', async (t) => {
+      await clearRevocationsForTesting();
+      const sid1 = randomUUID().toLowerCase();
+      const sid2 = randomUUID().toLowerCase();
+      let sid2Disconnected = false;
 
-      assert.strictEqual(calls.softDeleteMessage, 1, 'softDeleteMessage doit être appelé exactement 1 fois');
-      assert.strictEqual(result.isDeleted, true, 'isDeleted doit valoir true dans le DTO retourné');
-      assert.strictEqual(fakeMessages.get(42)?.isDeleted, true, 'Le message doit être marqué isDeleted en base');
+      const fakeIo = {
+        fetchSockets: async () => [
+          {
+            data: { userId: USER_20, tenantId: TENANT_A, sessionId: sid2 },
+            emit: () => undefined,
+            disconnect: () => {
+              sid2Disconnected = true;
+            },
+          },
+        ],
+      } as unknown as ChatServer;
+      let consumeHandler: ((msg: any) => void) | null = null;
+      let ackCalls = 0;
+
+      t.mock.method(amqp, 'connect', async () => ({
+        on: () => undefined,
+        createChannel: async () => ({
+          on: () => undefined,
+          assertExchange: async () => undefined,
+          assertQueue: async () => ({ queue: 'chat.identity-events' }),
+          bindQueue: async () => undefined,
+          consume: async (_q: string, handler: (msg: any) => void) => {
+            consumeHandler = handler;
+          },
+          ack: () => {
+            ackCalls++;
+          },
+          nack: () => undefined,
+        }),
+        close: async () => undefined,
+      }) as any);
+
+      const handle = await startIdentityEventsConsumer(fakeIo, undefined, 'amqp://127.0.0.1:5672');
+      assert.ok(handle);
+      assert.ok(consumeHandler);
+
+      let releaseFirstWrite!: () => void;
+      blockUpsertPromise = new Promise<void>((resolve) => {
+        releaseFirstWrite = resolve;
+      });
+
+      const dispatch = (payload: Record<string, unknown>) => {
+        (consumeHandler as (msg: any) => void)({
+          content: Buffer.from(JSON.stringify({ type: 'identity.session_revoked', payload })),
+          fields: { routingKey: 'identity.session_revoked' },
+        });
+      };
+
+      // Session 1 est bloquée sur son écriture DB, puis Session 2 du même user arrive
+      dispatch({ session_id: sid1, user_id: USER_20 });
+      await new Promise((r) => setImmediate(r));
+      blockUpsertPromise = null;
+
+      dispatch({ session_id: sid2, user_id: USER_20 });
+      await new Promise((r) => setImmediate(r));
+
+      // Session 2 doit déjà être bloquée localement, déconnectée et acquittée avant la fin de Session 1
+      assert.strictEqual(sid2Disconnected, true);
+      assert.strictEqual(ackCalls, 1);
+
+      const verify = createJwtVerifier({
+        nodeEnv: 'development',
+        jwtSecret: 'unit-test-parallel-session-secret',
+        jwtIssuer: 'https://auth.odc.test',
+        jwtAudience: 'odc-services',
+      });
+      const sid2Token = jwt.sign(
+        { sub: USER_20, tid: TENANT_A, sid: sid2, membership: 'ACADEMICIAN', token_use: 'access', client_id: 'dev' },
+        'unit-test-parallel-session-secret',
+      );
+      assert.strictEqual(await verify(sid2Token), null);
+
+      releaseFirstWrite();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.strictEqual(ackCalls, 2);
+
+      await handle.close();
     });
   });
 });
