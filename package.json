@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "tsx --test 'src/tests/**/*.test.ts'",
+    "test": "tsx --test src/tests/*.test.ts",
     "dev": "tsx watch src/server.ts",
     "build": "tsc && npm --prefix client run build",
     "start": "node dist/src/server.js",
@@ -26,6 +26,7 @@
     "fastify": "^5.12.8",
     "jose": "^6.2.18",
     "jsonwebtoken": "^9.0.3",
+    "lucide-react": "^1.86.0",
     "pg": "^8.23.1",
     "prisma": "^7.10.1",
     "socket.io": "^4.8.4"
@@ -35,6 +36,7 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^26.6.6",
     "@types/pg": "^8.23.1",
+    "prisma": "^7.10.1",
     "socket.io-client": "^4.8.4",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"

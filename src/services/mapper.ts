@@ -2,6 +2,9 @@ import type{ Topic, TopicParticipant, Message } from "../generated/prisma/client
 import type { TopicDTO, MessageDTO } from "../../shared/contracts.js";
 
 type TopicWithParticipants = Topic & {participants: TopicParticipant[]}
+type MessageWithReply = Message & {
+    replyToMessage: Pick<Message, "id" | "senderId" | "content" | "isDeleted"> | null;
+}
 
 export function toTopicDTO(topic: TopicWithParticipants): TopicDTO {
     return {
@@ -13,13 +16,21 @@ export function toTopicDTO(topic: TopicWithParticipants): TopicDTO {
     }
 }
 
-export function toMessageDTO(message: Message): MessageDTO {
+export function toMessageDTO(message: MessageWithReply): MessageDTO {
     return {
         id: Number(message.id),
         topicId: message.topicId,
         senderId: message.senderId,
         content: message.isDeleted ? '' : message.content,
         isDeleted: message.isDeleted,
-        createdAt: message.createdAt.toISOString()
+        createdAt: message.createdAt.toISOString(),
+        replyTo: message.replyToMessage
+            ? {
+                id: Number(message.replyToMessage.id),
+                senderId: message.replyToMessage.senderId,
+                content: message.replyToMessage.isDeleted ? '' : message.replyToMessage.content,
+                isDeleted: message.replyToMessage.isDeleted,
+            }
+            : null,
     }
 }

@@ -44,7 +44,8 @@ describe('Vérification Étape 1 & 2 — Micro-service Chat', () => {
         senderId: USER_1,
         content: 'Test message',
         isDeleted: false,
-        createdAt: new Date().toISOString()
+        createdAt: new Date().toISOString(),
+        replyTo: null,
       };
 
       const mockTopic: TopicDTO = {

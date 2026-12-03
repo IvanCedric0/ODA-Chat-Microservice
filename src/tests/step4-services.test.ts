@@ -92,7 +92,9 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
       fakeMessageRepo = {
         findMessagesByTopic: async (query) => {
           calls.findMessagesByTopic++;
-          return Array.from(fakeMessages.values()).filter((m) => m.topicId === query.topicId);
+          return Array.from(fakeMessages.values())
+            .filter((message) => message.topicId === query.topicId)
+            .map((message) => ({ ...message, replyToMessage: null }));
         },
         createMessage: async (input) => {
           calls.createMessage++;
@@ -103,20 +105,37 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
             content: input.content,
             isDeleted: false,
             createdAt: new Date(),
+            replyToMessageId: input.replyToMessageId === undefined
+              ? null
+              : BigInt(input.replyToMessageId),
           };
           fakeMessages.set(Number(newMsg.id), newMsg);
-          return newMsg;
+          const replyTarget = input.replyToMessageId === undefined
+            ? null
+            : fakeMessages.get(input.replyToMessageId);
+          return {
+            ...newMsg,
+            replyToMessage: replyTarget
+              ? {
+                  id: replyTarget.id,
+                  senderId: replyTarget.senderId,
+                  content: replyTarget.content,
+                  isDeleted: replyTarget.isDeleted,
+                }
+              : null,
+          };
         },
         findMessageById: async (id: bigint | number) => {
           calls.findMessageById++;
-          return fakeMessages.get(Number(id)) ?? null;
+          const message = fakeMessages.get(Number(id));
+          return message ? { ...message, replyToMessage: null } : null;
         },
         softDeleteMessage: async (id: bigint | number) => {
           calls.softDeleteMessage++;
           const msg = fakeMessages.get(Number(id));
           if (!msg) throw new Error('Not found');
           msg.isDeleted = true;
-          return msg;
+          return { ...msg, replyToMessage: null };
         },
       };
 
@@ -125,7 +144,6 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
         fakeTopicRepo as TopicRepository
       );
     });
-
     describe('Lecture d\'historique (getTopicMessages)', () => {
       it('REFUS : l\'utilisateur non-participant ne doit pas pouvoir lire l\'historique et la méthode de lecture ne doit JAMAIS être appelée', async () => {
         await assert.rejects(
@@ -162,6 +180,7 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
           content: 'Bienvenue dans le salon',
           isDeleted: false,
           createdAt: new Date(),
+          replyToMessageId: null,
         });
 
         const messages = await service.getTopicMessages(1, USER_10, 50, undefined, TENANT_A);
@@ -219,6 +238,44 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
         assert.strictEqual(dto.senderId, USER_10);
         assert.strictEqual(dto.isDeleted, false);
       });
+
+      it('persists a reply reference and rejects a message from another topic', async () => {
+        fakeMessages.set(1, {
+          id: 1n,
+          topicId: 1,
+          senderId: USER_20,
+          content: 'Message cité',
+          isDeleted: false,
+          createdAt: new Date(),
+          replyToMessageId: null,
+        });
+
+        const reply = await service.postMessage(1, USER_10, 'Ma réponse', TENANT_A, 1);
+        assert.strictEqual(fakeMessages.get(reply.id)?.replyToMessageId, 1n);
+        assert.deepStrictEqual(reply.replyTo, {
+          id: 1,
+          senderId: USER_20,
+          content: 'Message cité',
+          isDeleted: false,
+        });
+
+        fakeMessages.set(50, {
+          id: 50n,
+          topicId: 2,
+          senderId: USER_20,
+          content: 'Autre salon',
+          isDeleted: false,
+          createdAt: new Date(),
+          replyToMessageId: null,
+        });
+        const createCalls = calls.createMessage;
+
+        await assert.rejects(
+          () => service.postMessage(1, USER_10, 'Référence interdite', TENANT_A, 50),
+          /MESSAGE_NOT_FOUND/,
+        );
+        assert.strictEqual(calls.createMessage, createCalls);
+      });
     });
 
     describe('Suppression de message (deleteMessage)', () => {
@@ -230,6 +287,7 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
           content: 'Mon message original',
           isDeleted: false,
           createdAt: new Date(),
+          replyToMessageId: null,
         });
       });
 
@@ -458,6 +516,7 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
       assert.strictEqual((await devVerify(hsToken))?.userId, USER_10);
       assert.strictEqual(await prodVerify(hsToken), null);
     });
+
   });
 
   describe('IdentityEventsConsumer (RabbitMQ retry & reconnect)', () => {

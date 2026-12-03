@@ -91,6 +91,7 @@ export function mergeHistoryAndBuffer(
     bufferedEvents: BufferedRoomEvent[]
 ): MessageDTO[] {
     const byId = new Map<number, MessageDTO>();
+    const deletedMessageIds = new Set<number>();
     for (const msg of history) {
         byId.set(msg.id, msg);
     }
@@ -102,14 +103,23 @@ export function mergeHistoryAndBuffer(
                 byId.set(event.payload.id, event.payload);
             }
         } else {
-            const existing = byId.get(event.payload.messageId);
-            if (existing) {
-                byId.set(existing.id, {
-                    ...existing,
-                    content: "",
-                    isDeleted: true,
-                });
-            }
+            deletedMessageIds.add(event.payload.messageId);
+        }
+    }
+
+    for (const deletedMessageId of deletedMessageIds) {
+        for (const [messageId, message] of byId) {
+            const isDeletedMessage = messageId === deletedMessageId;
+            const quotesDeletedMessage = message.replyTo?.id === deletedMessageId;
+            if (!isDeletedMessage && !quotesDeletedMessage) continue;
+
+            byId.set(messageId, {
+                ...message,
+                ...(isDeletedMessage ? { content: "", isDeleted: true } : {}),
+                ...(quotesDeletedMessage && message.replyTo
+                    ? { replyTo: { ...message.replyTo, content: "", isDeleted: true } }
+                    : {}),
+            });
         }
     }
 
@@ -228,7 +238,30 @@ export function registerChathandlers(io: ChatServer) {
                     return;
                 }
 
-                const messageDto = await messageService.postMessage(topicId, userId, content, tenantId);
+                let replyToMessageId: number | undefined;
+                const rawReplyToMessageId = data?.replyToMessageId;
+                if (rawReplyToMessageId !== undefined) {
+                    if (
+                        typeof rawReplyToMessageId !== "number"
+                        || !Number.isSafeInteger(rawReplyToMessageId)
+                        || rawReplyToMessageId <= 0
+                    ) {
+                        socket.emit("error_event", {
+                            code: "INVALID_PAYLOAD",
+                            message: "replyToMessageId invalide",
+                        });
+                        return;
+                    }
+                    replyToMessageId = rawReplyToMessageId;
+                }
+
+                const messageDto = await messageService.postMessage(
+                    topicId,
+                    userId,
+                    content,
+                    tenantId,
+                    replyToMessageId,
+                );
                 const roomName = `topic_${messageDto.topicId}`;
 
                 emitToTopic(io, roomName, { type: "new_message", payload: messageDto });
