@@ -170,6 +170,49 @@ describe('Étape 5 : Tests d\'Intégration API REST & Socket.io', () => {
       assert.strictEqual(merged[0]?.isDeleted, true);
       assert.strictEqual(merged[0]?.content, '');
     });
+
+    it('doit masquer les citations supprimées même si la réponse arrive après message_deleted', () => {
+      const history: MessageDTO[] = [
+        {
+          id: 15,
+          topicId: 1,
+          senderId: USER_102,
+          content: 'Message supprimé',
+          isDeleted: false,
+          createdAt: '2026-11-26T10:00:05.000Z',
+          replyTo: null,
+        },
+      ];
+      const buffered = [
+        { type: 'message_deleted' as const, payload: { topicId: 1, messageId: 15 } },
+        {
+          type: 'new_message' as const,
+          payload: {
+            id: 16,
+            topicId: 1,
+            senderId: USER_101,
+            content: 'Ma réponse',
+            isDeleted: false,
+            createdAt: '2026-11-26T10:00:06.000Z',
+            replyTo: {
+              id: 15,
+              senderId: USER_102,
+              content: 'Texte privé supprimé',
+              isDeleted: false,
+            },
+          },
+        },
+      ];
+
+      const merged = mergeHistoryAndBuffer(history, buffered);
+      assert.strictEqual(merged.find((message) => message.id === 15)?.content, '');
+      assert.deepStrictEqual(merged.find((message) => message.id === 16)?.replyTo, {
+        id: 15,
+        senderId: USER_102,
+        content: '',
+        isDeleted: true,
+      });
+    });
   });
 
   // ===========================================================================

@@ -418,6 +418,7 @@ const Chat = () => {
         if (timer !== undefined) window.clearTimeout(timer);
         pendingDeleteTimeoutsRef.current.delete(messageId);
         setPendingDeleteIds((previous) => previous.filter((id) => id !== messageId));
+        setReplyTarget((previous) => previous?.id === messageId ? null : previous);
         setMessages((previous) => previous
           .map((message) => {
             if (message.id === messageId) {
