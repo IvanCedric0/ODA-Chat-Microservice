@@ -5,7 +5,8 @@ import { verifyJwtToken } from "../services/auth.service.js";
 import { MessageService, messageService } from "../services/message.service.js";
 
 interface SocketData {
-    userId: number;
+    userId: string;
+    tenantId: string;
 }
 
 type ChatSocketServer = Server<
@@ -63,17 +64,26 @@ export function attachChatSocketServer(
         SocketData
     >(httpServer);
 
-    io.use((socket, next) => {
+    io.use(async (socket, next) => {
         const token: unknown = socket.handshake.auth?.token;
-        const userId = typeof token === "string" ? verifyJwtToken(token) : null;
-
-        if (userId === null || userId <= 0) {
+        if (typeof token !== "string" || !token) {
             next(new Error("UNAUTHORIZED"));
             return;
         }
 
-        socket.data.userId = userId;
-        next();
+        try {
+            const user = await verifyJwtToken(token);
+            if (!user) {
+                next(new Error("UNAUTHORIZED"));
+                return;
+            }
+
+            socket.data.userId = user.userId;
+            socket.data.tenantId = user.tenantId;
+            next();
+        } catch {
+            next(new Error("UNAUTHORIZED"));
+        }
     });
 
     io.on("connection", (socket) => {
@@ -95,9 +105,15 @@ export function attachChatSocketServer(
             const room = `topic_${topicId}`;
 
             try {
-                await messages.verifyUserTopicParticipation(socket.data.userId, topicId);
+                await messages.verifyUserTopicParticipation(socket.data.userId, topicId, socket.data.tenantId);
                 await socket.join(room);
-                const history = await messages.getTopicMessages(topicId, socket.data.userId, 50);
+                const history = await messages.getTopicMessages(
+                    topicId,
+                    socket.data.userId,
+                    50,
+                    undefined,
+                    socket.data.tenantId,
+                );
                 socket.emit("room_joined", { topicId, history });
             } catch (error) {
                 await socket.leave(room);
@@ -126,6 +142,7 @@ export function attachChatSocketServer(
                     payload.topicId,
                     socket.data.userId,
                     payload.content,
+                    socket.data.tenantId,
                     replyToMessageId,
                 );
                 io.to(`topic_${payload.topicId}`).emit("new_message", message);
@@ -148,7 +165,7 @@ export function attachChatSocketServer(
                 await messages.deleteMessage(
                     payload.messageId,
                     socket.data.userId,
-                    payload.topicId,
+                    socket.data.tenantId,
                 );
                 io.to(`topic_${payload.topicId}`).emit("message_deleted", {
                     topicId: payload.topicId,

@@ -26,9 +26,12 @@ const createSocket = () => {
   };
 };
 
+const SENDER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const OTHER_SENDER_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
 test('confirms a send only when its matching new_message event arrives', async () => {
   const socket = createSocket();
-  const resultPromise = sendChatMessage(socket, 'Bonjour', 12, 34);
+  const resultPromise = sendChatMessage(socket, 'Bonjour', 12, SENDER_ID.toUpperCase());
 
   assert.deepEqual(socket.emitted, [
     { event: 'send_message', payload: { topicId: 12, content: 'Bonjour' } },
@@ -36,12 +39,12 @@ test('confirms a send only when its matching new_message event arrives', async (
 
   socket.receive('new_message', {
     topicId: 12,
-    senderId: 99,
+    senderId: OTHER_SENDER_ID,
     content: 'Bonjour',
   });
   socket.receive('new_message', {
     topicId: 12,
-    senderId: 34,
+    senderId: SENDER_ID,
     content: 'Autre message',
   });
 
@@ -54,7 +57,7 @@ test('confirms a send only when its matching new_message event arrives', async (
 
   socket.receive('new_message', {
     topicId: 12,
-    senderId: 34,
+    senderId: SENDER_ID,
     content: 'Bonjour',
   });
 
@@ -86,13 +89,25 @@ test('includes and matches a persisted reply target when sending', async () => {
   });
 
   assert.deepEqual(await resultPromise, { ok: true });
+test('rejects non-string or empty senderId without emitting', async () => {
+  const socket = createSocket();
+
+  assert.deepEqual(await sendChatMessage(socket, 'Bonjour', 12, 34), {
+    ok: false,
+    error: "Impossible de confirmer l'envoi du message.",
+  });
+  assert.deepEqual(await sendChatMessage(socket, 'Bonjour', 12, '   '), {
+    ok: false,
+    error: "Impossible de confirmer l'envoi du message.",
+  });
+  assert.deepEqual(socket.emitted, []);
 });
 
 test('waits ten seconds before failing and removes listeners after timeout', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
 
   const socket = createSocket();
-  const resultPromise = sendChatMessage(socket, 'Bonjour', 12, 34);
+  const resultPromise = sendChatMessage(socket, 'Bonjour', 12, SENDER_ID);
   let settled = false;
   resultPromise.then(() => {
     settled = true;
