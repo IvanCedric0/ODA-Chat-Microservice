@@ -125,3 +125,5 @@ test('waits ten seconds before failing and removes listeners after timeout', asy
   assert.equal(socket.listenerCount('new_message'), 0);
   assert.equal(socket.listenerCount('error_event'), 0);
 });
+
+});
