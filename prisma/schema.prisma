@@ -15,7 +15,9 @@ model Topic {
   createdAt    DateTime           @default(now()) @map("created_at")
   participants TopicParticipant[]
   messages     Message[]
+  externalRef String?             @map("external_ref") @db.VarChar(128) 
 
+  @@unique([tenantId, serviceName, externalRef])
   @@index([tenantId, serviceName])
   @@map("topics")
 }
@@ -25,6 +27,7 @@ model TopicParticipant {
   userId   String   @map("user_id") @db.Uuid
   joinedAt DateTime @default(now()) @map("joined_at")
   topic    Topic    @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  displayName String? @map("display_name") @db.VarChar(120)
 
   @@id([topicId, userId])
   @@index([userId])
@@ -42,6 +45,7 @@ model Message {
   topic            Topic     @relation(fields: [topicId], references: [id], onDelete: Cascade)
   replyToMessage   Message?  @relation("MessageReplies", fields: [replyToMessageId], references: [id], onDelete: SetNull)
   replies          Message[] @relation("MessageReplies")
+  senderName       String?   @map("sender_name") @db.VarChar(120)
 
   @@index([topicId, id(sort: Desc)])
   @@index([replyToMessageId])
