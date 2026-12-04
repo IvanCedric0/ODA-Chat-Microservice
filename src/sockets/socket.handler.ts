@@ -193,7 +193,7 @@ export function registerChathandlers(io: ChatServer) {
                 await socket.join(roomName);
 
                 // 3. Charger l'historique pendant que les événements temps réel sont mis en tampon
-                const history = await messageService.getTopicMessages(topicId, userId, 50, undefined, tenantId);
+                const history = await messageService.getTopicMessages(topicId, userId, 50, undefined, tenantId, displayName); // Aussi Mets à jour currentUser displayName si changé entre temps
 
                 // 4. Re-vérifier l'accès après les opérations asynchrones (retrait en cours)
                 const stillMember = await topicService.isParticipant(topicId, userId);
@@ -255,12 +255,14 @@ export function registerChathandlers(io: ChatServer) {
                     replyToMessageId = rawReplyToMessageId;
                 }
                 
+                const senderName = typeof displayName === 'string' && displayName.trim().length > 0 ? displayName.trim() : undefined
+
                 const messageDto = await messageService.postMessage(
                     topicId,
                     userId,
                     content,
                     tenantId,
-                    displayName,
+                    senderName,
                     replyToMessageId,
                 );
                 const roomName = `topic_${messageDto.topicId}`;
