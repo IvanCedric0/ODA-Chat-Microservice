@@ -23,6 +23,9 @@ export class MessageRepository {
                 topicId: input.topicId,
                 senderId: input.senderId,
                 content: input.content,
+                senderName: typeof input.senderName === 'string' && input.senderName.trim().length > 0
+                    ? input.senderName.trim()
+                    : null,
                 replyToMessageId: input.replyToMessageId === undefined
                     ? null
                     : BigInt(input.replyToMessageId),

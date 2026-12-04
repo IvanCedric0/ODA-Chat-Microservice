@@ -159,7 +159,7 @@ export async function evictUserFromTopic(
 
 export function registerChathandlers(io: ChatServer) {
     io.on("connection", (socket: AuthenticatedSocket) => {
-        const { userId, tenantId } = socket.data;
+        const { userId, tenantId, displayName } = socket.data;
 
         socket.on("disconnect", () => {
             clearAllJoinBuffersForSocket(socket.id);
@@ -254,12 +254,13 @@ export function registerChathandlers(io: ChatServer) {
                     }
                     replyToMessageId = rawReplyToMessageId;
                 }
-
+                
                 const messageDto = await messageService.postMessage(
                     topicId,
                     userId,
                     content,
                     tenantId,
+                    displayName,
                     replyToMessageId,
                 );
                 const roomName = `topic_${messageDto.topicId}`;

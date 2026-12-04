@@ -249,9 +249,9 @@ function extractIdentityUser(payload: Record<string, unknown>): AuthenticatedUse
     const sessionId = isUuid(payload.sid) ? payload.sid.toLowerCase() : undefined;
     let displayName: string | undefined
     
-    if(typeof payload.name === 'string' && payload.name.trim()) {
+    if(typeof payload.name === 'string' && payload.name.trim().length > 0) {
         displayName = payload.name
-    } else if(typeof payload.email === 'string' && payload.email.trim()) {
+    } else if(typeof payload.email === 'string' && payload.email.trim().length > 0) {
         displayName = payload.email
     }
 

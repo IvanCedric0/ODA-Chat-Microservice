@@ -21,6 +21,7 @@ export function toMessageDTO(message: MessageWithReply): MessageDTO {
         id: Number(message.id),
         topicId: message.topicId,
         senderId: message.senderId,
+        senderName: message.senderName ?? null,
         content: message.isDeleted ? '' : message.content,
         isDeleted: message.isDeleted,
         createdAt: message.createdAt.toISOString(),
