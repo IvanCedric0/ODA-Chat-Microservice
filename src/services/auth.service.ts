@@ -247,6 +247,13 @@ function extractIdentityUser(payload: Record<string, unknown>): AuthenticatedUse
 
     const userId = payload.sub.toLowerCase();
     const sessionId = isUuid(payload.sid) ? payload.sid.toLowerCase() : undefined;
+    let displayName: string | undefined
+    
+    if(typeof payload.name === 'string' && payload.name.trim()) {
+        displayName = payload.name
+    } else if(typeof payload.email === 'string' && payload.email.trim()) {
+        displayName = payload.email
+    }
 
     if (
         isRevoked(revokedSessions, sessionId) ||
@@ -261,6 +268,7 @@ function extractIdentityUser(payload: Record<string, unknown>): AuthenticatedUse
         tenantId: payload.tid.toLowerCase(),
         ...(typeof payload.tenant === 'string' ? { tenantSlug: payload.tenant } : {}),
         ...(sessionId ? { sessionId } : {}),
+        ...(displayName ? {displayName} : {}),
         roles: Array.isArray(payload.roles) ? payload.roles.map(String) : [],
         perms: Array.isArray(payload.perms) ? payload.perms.map(String) : [],
         ...(typeof payload.membership === 'string' ? { membership: payload.membership } : {}),
