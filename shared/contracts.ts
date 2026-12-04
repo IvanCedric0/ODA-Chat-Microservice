@@ -54,9 +54,8 @@ export interface CreateTopicInput {
     tenantId: string;
     serviceName: string;
     title: string;
-    externalRef?: string;
-    participantIds: string[];
-    participants?: {userId: string, displayName?: string | null}[];
+    externalRef?: string | undefined;
+    participants: { userId: string; displayName?: string; }[];
 }
 
 export interface CreateMessageInput {

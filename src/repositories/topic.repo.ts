@@ -14,9 +14,13 @@ export class TopicRepository {
                     title: body.title,
                     tenantId: body.tenantId,
                     participants: {
-                        create: (body.participantIds ?? []).map((userId) => ({
-                            userId: userId
-                        }))
+                        create: body.participants !== undefined ? 
+                            body.participants.map(({userId, displayName}) => ({
+                                userId: userId, displayName: displayName
+                            })) : 
+                            (body.participantIds ?? []).map((userId) => ({
+                                userId: userId
+                            }))
                     }
                 },
                 include: {
@@ -47,7 +51,7 @@ export class TopicRepository {
                     topicId_userId: {topicId, userId}
                 }
             })
-            return participant !==null
+            return participant 
         }
 
         async addParticipants(topicId: number, userIds: string[]){
@@ -67,5 +71,12 @@ export class TopicRepository {
                 }
             })
         }
+
+    async updateParticipantDisplayName(userId: string ,displayName: string){
+        return this.db.topicParticipant.updateMany({
+            where: { userId, OR: [{displayName: null}, {displayName: {not: displayName}}] },
+            data: {displayName},
+        })
+    }
 }
 export  const topicRepository = new TopicRepository()

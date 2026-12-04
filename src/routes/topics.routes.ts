@@ -42,6 +42,10 @@ export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
                    serviceName: {type: 'string', minLength: 1},
                    title: {type: 'string', minLength: 1},
                    participantIds: {type: 'array', items: {type: 'string', format: 'uuid'}, minItems: 1},
+                   participants: {type: 'array', items: {
+                    type: 'object',   
+                    properties: {userId: {type: 'string', format: 'uuid'}, displayName: {type: 'string'}}}
+                   }
                 }
             },
             response: {
