@@ -1,10 +1,32 @@
 import React from 'react';
 import { Bell, ChevronDown, Reply, Trash2 } from 'lucide-react';
+import { resolveParticipantDisplay } from '../lib/participantDisplay';
+import { splitMessageLinks } from '../lib/messageLinks';
+
+const MessageText = ({ text }) => (
+  <>
+    {splitMessageLinks(text).map((segment, index) => (
+      segment.type === 'link'
+        ? (
+          <a
+            key={`${segment.href}-${index}`}
+            href={segment.href}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {segment.text}
+          </a>
+        )
+        : segment.text
+    ))}
+  </>
+);
 
 const MessageList = ({
   messages,
   currentUser,
   users,
+  participantsMap,
   onDeleteMessage,
   onReplyMessage,
   onJumpToMessage,
@@ -67,16 +89,20 @@ const MessageList = ({
             && previousMessage.userId === message.userId;
           const showDateDivider = !previousMessage
             || new Date(previousMessage.timestamp).toDateString() !== date.toDateString();
-          const userName = userNames.get(message.userId) || `Utilisateur ${message.userId}`;
-          const repliedUserName = message.replyTo
-            ? userNames.get(message.replyTo.userId) || `Utilisateur ${message.replyTo.userId}`
-            : '';
-          const initials = userName
-            .split(/\s+/)
-            .slice(0, 2)
-            .map((part) => part[0])
-            .join('')
-            .toUpperCase();
+          const display = resolveParticipantDisplay({
+            userId: message.userId,
+            participantsMap,
+            fallbackName: message.senderName || userNames.get(message.userId),
+          });
+          const replyDisplay = message.replyTo
+            ? resolveParticipantDisplay({
+              userId: message.replyTo.userId,
+              participantsMap,
+              fallbackName: userNames.get(message.replyTo.userId),
+            })
+            : null;
+          const userName = display.name;
+          const repliedUserName = replyDisplay?.name || '';
 
           return (
             <React.Fragment key={message.id}>
@@ -99,7 +125,9 @@ const MessageList = ({
                 >
                   {!isOwnMessage && (
                     <span className={`message-avatar${isGrouped ? ' message-avatar-hidden' : ''}`} aria-hidden="true">
-                      {initials || '?'}
+                      {display.avatarUrl
+                        ? <img className="message-avatar-image" src={display.avatarUrl} alt="" />
+                        : display.initials}
                     </span>
                   )}
                   <div className="message-stack">
@@ -124,7 +152,9 @@ const MessageList = ({
                           </button>
                         )}
                         <div className="message-text">
-                          {message.isDeleted ? 'Message supprimé' : message.text}
+                          {message.isDeleted
+                            ? 'Message supprimé'
+                            : <MessageText text={message.text} />}
                         </div>
                         {!message.isDeleted && isOwnMessage && (
                           <details className="message-actions">

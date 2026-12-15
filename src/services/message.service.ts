@@ -1,4 +1,5 @@
 import type { MessageDTO } from "../../shared/contracts.js";
+import type { TopicParticipant } from "../generated/prisma/client.js";
 import { messageRepository } from "../repositories/message.repo.js";
 import { topicRepository } from "../repositories/topic.repo.js";
 import { toMessageDTO } from "./mapper.js";
@@ -8,17 +9,18 @@ export class MessageService {
 
     constructor(private messageRepo = messageRepository, private topicRepo = topicRepository) {}
 
-    async verifyUserTopicParticipation(userId: string, topicId: number, tenantId?: string): Promise<void> {
+    async verifyUserTopicParticipation(userId: string, topicId: number, tenantId?: string): Promise<TopicParticipant | void> {
         const normalizedUserId = userId.toLowerCase();
         const topic = await this.topicRepo.findTopicById(topicId, tenantId);
         if (!topic || (tenantId && topic.tenantId !== tenantId)) {
             throw new Error("TOPIC_NOT_FOUND");
         }
 
-        const isMember = await this.topicRepo.isParticipant(topicId, normalizedUserId);
-        if (!isMember) {
+        const member = await this.topicRepo.isParticipant(topicId, normalizedUserId);
+        if (!member) {
             throw new Error("FORBIDDEN_NOT_PARTICIPANT");
         }
+        return member
     }
 
     async getTopicMessages(
@@ -27,10 +29,18 @@ export class MessageService {
         limit: number,
         cursor?: number,
         tenantId?: string,
+        displayName?: string
     ): Promise<MessageDTO[]> {
-        await this.verifyUserTopicParticipation(userId, topicId, tenantId);
+        
+        const user = await this.verifyUserTopicParticipation(userId, topicId, tenantId);
         const normalizedLimit = Number.isFinite(limit) ? Math.trunc(limit) : 50;
         const safeLimit = Math.min(Math.max(normalizedLimit, 1), 100);
+       
+        const nextDisplayName = typeof displayName === 'string' ? displayName.trim() : '';
+        if (nextDisplayName && nextDisplayName !== user?.displayName){
+           await this.topicRepo.updateParticipantDisplayName(userId, nextDisplayName) 
+        }
+
         const messages = await this.messageRepo.findMessagesByTopic({
             topicId,
             limit: safeLimit,
@@ -45,6 +55,7 @@ export class MessageService {
         senderId: string,
         content: string,
         tenantId?: string,
+        senderName?: string,
         replyToMessageId?: number,
     ): Promise<MessageDTO> {
         const trimmedContent = content.trim();
@@ -70,6 +81,7 @@ export class MessageService {
             topicId,
             senderId: normalizedSenderId,
             content: trimmedContent,
+            ...(senderName === undefined ? {} : {senderName}),
             ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
         });
 

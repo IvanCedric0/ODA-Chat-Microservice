@@ -13,7 +13,7 @@ Accord sur les modalités de lancement du widget embarqué et d'appel au service
 
 ### Protocole `postMessage` du Widget
 - L'application hôte transmet le JWT utilisateur via `{ type: 'SET_AUTH_TOKEN', token }`.
-  - Ne transmettez **jamais** le JWT dans l'URL de l'iframe.
+- Ne transmettez **jamais** le JWT dans l'URL de l'iframe.
 - Le widget n'accepte les messages que depuis une origine exacte configurée dans `VITE_CHAT_PARENT_ORIGINS` et provenant de `window.parent`.
 - Le widget annonce qu'il est prêt avec `{ type: 'CHAT_READY' }`.
 - L'hôte peut envoyer le titre du salon avec `{ type: 'SET_TOPIC_INFO', topicId, title }`.
