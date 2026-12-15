@@ -20,6 +20,7 @@ Ce guide complète `guide_d_impl_mentation_frontend_micro_service_chat.md` et `g
 ## 2. Feuille de route par étapes
 
 ### Étape 1 : Noms & Avatars (`SET_PARTICIPANTS` + Fallback `senderName` / initiales)
+
 * **Objectif :** Ne plus jamais afficher un UUID brut dans l'interface.
 * **Indices & Directions :**
   * Dans `client/src/components/Chat.jsx` (écouteur `message` depuis `window.parent` avec vérification stricte d'origine `VITE_CHAT_PARENT_ORIGINS`) :

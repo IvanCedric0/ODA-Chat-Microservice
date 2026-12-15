@@ -16,6 +16,13 @@ export function createChatSocket(token, topicId) {
   });
 }
 
+export const setChatSocketAuth = (socket, token, topicId) => {
+  if (!socket) return;
+
+  socket.auth = { token, topicId };
+  if (!socket.connected) socket.connect();
+};
+
 export const sendChatMessage = (socket, content, topicId, senderId, replyToMessageId) => {
   if (!socket?.connected) {
     return Promise.resolve({ ok: false, error: 'Vous êtes déconnecté.' });
