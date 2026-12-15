@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { sendChatMessage, setChatSocketAuth } from './socket.js';
+import { sendChatMessage } from './socket.js';
 
 const createSocket = () => {
   const listeners = new Map();
@@ -42,21 +42,6 @@ test('confirms a send only when its matching new_message event arrives', async (
     senderId: OTHER_SENDER_ID,
     content: 'Bonjour',
   });
-  test('updates socket auth and connects when disconnected', () => {
-    let connectCalls = 0;
-    const socket = {
-      connected: false,
-      auth: null,
-      connect() {
-        connectCalls += 1;
-      },
-    };
-
-    setChatSocketAuth(socket, 'new-token', 12);
-
-    assert.deepEqual(socket.auth, { token: 'new-token', topicId: 12 });
-    assert.equal(connectCalls, 1);
-  });
   socket.receive('new_message', {
     topicId: 12,
     senderId: SENDER_ID,
@@ -81,7 +66,7 @@ test('confirms a send only when its matching new_message event arrives', async (
 
 test('includes and matches a persisted reply target when sending', async () => {
   const socket = createSocket();
-  const resultPromise = sendChatMessage(socket, 'Ma réponse', 12, SENDER_ID, 8);
+  const resultPromise = sendChatMessage(socket, 'Ma réponse', 12, 34, 8);
 
   assert.deepEqual(socket.emitted, [
     {
@@ -92,20 +77,18 @@ test('includes and matches a persisted reply target when sending', async () => {
 
   socket.receive('new_message', {
     topicId: 12,
-    senderId: SENDER_ID,
+    senderId: 34,
     content: 'Ma réponse',
     replyTo: { id: 9 },
   });
   socket.receive('new_message', {
     topicId: 12,
-    senderId: SENDER_ID,
+    senderId: 34,
     content: 'Ma réponse',
     replyTo: { id: 8 },
   });
 
   assert.deepEqual(await resultPromise, { ok: true });
-});
-
 test('rejects non-string or empty senderId without emitting', async () => {
   const socket = createSocket();
 
@@ -141,4 +124,6 @@ test('waits ten seconds before failing and removes listeners after timeout', asy
   });
   assert.equal(socket.listenerCount('new_message'), 0);
   assert.equal(socket.listenerCount('error_event'), 0);
+});
+
 });

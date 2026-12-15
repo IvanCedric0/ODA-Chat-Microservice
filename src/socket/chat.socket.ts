@@ -7,7 +7,6 @@ import { MessageService, messageService } from "../services/message.service.js";
 interface SocketData {
     userId: string;
     tenantId: string;
-    displayName: string;
 }
 
 type ChatSocketServer = Server<
@@ -144,7 +143,6 @@ export function attachChatSocketServer(
                     socket.data.userId,
                     payload.content,
                     socket.data.tenantId,
-                    socket.data.displayName,
                     replyToMessageId,
                 );
                 io.to(`topic_${payload.topicId}`).emit("new_message", message);

@@ -1,27 +1,17 @@
 import React, { useCallback, useState, useEffect, useLayoutEffect, useRef } from 'react';
-import { ArrowDown, LogOut, Moon, Sun, UsersRound } from 'lucide-react';
+import { ArrowDown, LogOut, Moon, UsersRound } from 'lucide-react';
 import MessageList from './MessageList';
 import MessageInput from './MessageInput';
-import TopicList from './TopicList';
 import UserList from './UserList';
 import { createHistoryQuery, getOldestMessageId } from '../lib/historyPagination';
-import {
-  createChatSocket,
-  sendChatMessage,
-  setChatSocketAuth,
-} from '../lib/socket';
+import { createChatSocket, sendChatMessage } from '../lib/socket';
 import { mapMessageDTO } from '../lib/messageMapper';
 import {
   getParentOrigin,
-  getTokenExpiryMs,
   getTrustedOnlineUsers,
-  getTrustedParticipants,
-  isAuthenticationSocketError,
   isTrustedAuthMessage,
   parseAllowedParentOrigins,
 } from '../lib/chatAuth';
-import { resolveParticipantDisplay } from '../lib/participantDisplay';
-import { normalizeTopicSummaries } from '../lib/topicList';
 import './Chat.css';
 
 const sortMessagesByTimestamp = (messages) => (
@@ -43,8 +33,6 @@ const allowedParentOrigins = parseAllowedParentOrigins(
   import.meta.env.VITE_CHAT_PARENT_ORIGINS || '',
 );
 const apiBasePath = (import.meta.env.VITE_API_BASE_PATH || '').replace(/\/+$/, '')
-const authRefreshTimeoutMs = 5000;
-const authRefreshError = 'Le renouvellement du token a échoué. Réessayez.';
 
 const decodePayload = (jwt) => {
   try {
@@ -60,8 +48,6 @@ const Chat = () => {
   const HISTORY_PAGE_SIZE = 50;
   const initialParams = new URLSearchParams(window.location.search);
   const initialTopicId = Number(initialParams.get('topicId'));
-  const isInboxMode = !initialParams.has('topicId');
-  const serviceName = initialParams.get('serviceName')?.trim() || '';
   const tokenInUrl = initialParams.has('token');
   const hasValidTopic = Number.isInteger(initialTopicId) && initialTopicId > 0;
   const parentOrigin = window.parent === window ? '' : getParentOrigin(document.referrer);
@@ -73,17 +59,10 @@ const Chat = () => {
   const authUserId = typeof rawUserId === 'string' && rawUserId.trim() ? rawUserId.trim().toLowerCase() : '';
 
   const [topicInfo, setTopicInfo] = useState(null);
-  const [topics, setTopics] = useState([]);
-  const [topicsLoading, setTopicsLoading] = useState(false);
-  const [topicsError, setTopicsError] = useState('');
-  const [activeTopicId, setActiveTopicId] = useState(
-    hasValidTopic ? initialTopicId : null,
-  );
   const [isMembersOpen, setIsMembersOpen] = useState(false);
   const [isNightMode, setIsNightMode] = useState(false);
   const [messages, setMessages] = useState([]);
   const [onlineUsers, setOnlineUsers] = useState([]);
-  const [participantsMap, setParticipantsMap] = useState(new Map());
   const [hasPresenceData, setHasPresenceData] = useState(false);
   const [connectionState, setConnectionState] = useState('connecting');
   const [connectionError, setConnectionError] = useState('');
@@ -124,12 +103,6 @@ const Chat = () => {
   const scrollRestoreRef = useRef(null);
   const previousPresenceRef = useRef(null);
   const systemMessageSequenceRef = useRef(0);
-  const activeTopicIdRef = useRef(activeTopicId);
-  const selectTopicRef = useRef(null);
-  const authRefreshInFlightRef = useRef(false);
-  const authRefreshAttemptedRef = useRef(false);
-  const authWaitTimeoutRef = useRef(null);
-  const proactiveRefreshTimeoutRef = useRef(null);
   const isDeleteConfirmationOpen = deleteConfirmationId !== null;
 
   const createSystemMessage = useCallback((text) => {
@@ -137,7 +110,7 @@ const Chat = () => {
     systemMessageSequenceRef.current += 1;
     return {
       id: `system-${systemMessageSequenceRef.current}`,
-      topicId: activeTopicIdRef.current,
+      topicId: initialTopicId,
       senderId: null,
       content: text,
       isDeleted: false,
@@ -147,151 +120,7 @@ const Chat = () => {
       timestamp,
       isSystem: true,
     };
-  }, []);
-
-  const postHostMessage = useCallback((type) => {
-    if (
-      window.parent === window
-      || !hostOriginRef.current
-    ) {
-      return false;
-    }
-
-    window.parent.postMessage({ type }, hostOriginRef.current);
-    return true;
-  }, []);
-
-  const failAuthRefresh = useCallback(() => {
-    if (authWaitTimeoutRef.current !== null) {
-      window.clearTimeout(authWaitTimeoutRef.current);
-      authWaitTimeoutRef.current = null;
-    }
-    authRefreshInFlightRef.current = false;
-    setAuthError(authRefreshError);
-    setTopicsError(authRefreshError);
-    setError(authRefreshError);
-    setConnectionError(authRefreshError);
-    setConnectionState('disconnected');
-  }, []);
-
-  const requestAuthRefresh = useCallback((type) => {
-    if (
-      authRefreshInFlightRef.current
-      || authRefreshAttemptedRef.current
-    ) {
-      return;
-    }
-
-    authRefreshAttemptedRef.current = true;
-    authRefreshInFlightRef.current = true;
-    if (!postHostMessage(type)) {
-      failAuthRefresh();
-      return;
-    }
-
-    authWaitTimeoutRef.current = window.setTimeout(
-      failAuthRefresh,
-      authRefreshTimeoutMs,
-    );
-  }, [failAuthRefresh, postHostMessage]);
-
-  const scheduleProactiveRefresh = useCallback((token) => {
-    if (proactiveRefreshTimeoutRef.current !== null) {
-      window.clearTimeout(proactiveRefreshTimeoutRef.current);
-      proactiveRefreshTimeoutRef.current = null;
-    }
-
-    const expiryMs = getTokenExpiryMs(token);
-    if (expiryMs === null) return;
-
-    const delayMs = Math.max(1000, expiryMs - Date.now() - 60_000);
-    proactiveRefreshTimeoutRef.current = window.setTimeout(() => {
-      requestAuthRefresh('CHAT_TOKEN_EXPIRING');
-    }, delayMs);
-  }, [requestAuthRefresh]);
-
-  const selectTopic = useCallback((topicId) => {
-    if (activeTopicIdRef.current === topicId) return;
-
-    activeTopicIdRef.current = topicId;
-    setActiveTopicId(topicId);
-    setTopicInfo(null);
-    setMessages([]);
-    setOnlineUsers([]);
-    setHasPresenceData(false);
-    setReplyTarget(null);
-    setPendingDeleteIds([]);
-    setDeleteConfirmationId(null);
-    setConnectionState('connecting');
-    setConnectionError('');
-    setDeleteError('');
-    setHistoryError('');
-    setError('');
-    setHasMoreHistory(false);
-    setIsLoading(Boolean(topicId));
-    historyCursorRef.current = null;
-    isLoadingOlderRef.current = false;
-    isJoiningRoomRef.current = false;
-    previousPresenceRef.current = null;
-    pendingDeleteTimeoutsRef.current.forEach((timer) => window.clearTimeout(timer));
-    pendingDeleteTimeoutsRef.current.clear();
-  }, [setDeleteConfirmationId, setReplyTarget]);
-
-  useEffect(() => {
-    selectTopicRef.current = selectTopic;
-  }, [selectTopic]);
-
-  const loadTopics = useCallback(async () => {
-    if (!authToken) return;
-
-    setTopicsLoading(true);
-    setTopicsError('');
-    try {
-      const response = await fetch(`${apiBasePath}/api/v1/topics`, {
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      if (!response.ok) {
-        if (response.status === 401) {
-          requestAuthRefresh('CHAT_AUTH_REQUIRED');
-          setTopicsError('Authentification requise. En attente d’un nouveau token...');
-          return;
-        }
-        throw new Error(`Impossible de charger les salons (${response.status}).`);
-      }
-
-      const topicsPayload = await response.json();
-      const normalizedTopics = normalizeTopicSummaries(topicsPayload);
-      if (normalizedTopics === null) {
-        throw new Error('La liste des salons reçue est invalide.');
-      }
-
-      const filteredTopics = serviceName
-        ? normalizedTopics.filter((topic) => topic.serviceName === serviceName)
-        : normalizedTopics;
-      setTopics(filteredTopics);
-
-      const currentTopicId = activeTopicIdRef.current;
-      const currentTopicExists = filteredTopics.some(
-        (topic) => topic.id === currentTopicId,
-      );
-      if (!currentTopicExists) {
-        selectTopicRef.current?.(filteredTopics[0]?.id ?? null);
-      }
-      if (filteredTopics.length === 0) {
-        setIsLoading(false);
-      }
-    } catch (loadError) {
-      setTopicsError(loadError.message || 'Impossible de charger les salons.');
-      setIsLoading(false);
-    } finally {
-      setTopicsLoading(false);
-    }
-  }, [authToken, requestAuthRefresh, serviceName]);
-
-  const handleSelectTopic = useCallback((topicId) => {
-    selectTopic(topicId);
-    loadTopics();
-  }, [loadTopics, selectTopic]);
+  }, [initialTopicId]);
 
   useEffect(() => {
     if (isDeleteConfirmationOpen) {
@@ -339,11 +168,11 @@ const Chat = () => {
       && Boolean(authUserId)
     ) {
       window.parent.postMessage(
-        { type, topicId: activeTopicIdRef.current, userId: authUserId },
+        { type, topicId: initialTopicId, userId: authUserId },
         hostOriginRef.current,
       );
     }
-  }, [authUserId]);
+  }, [authUserId, initialTopicId]);
 
   useLayoutEffect(() => {
     const list = messageListRef.current;
@@ -369,45 +198,21 @@ const Chat = () => {
       );
     }
 
-    if (
-      (!hasValidTopic && !isInboxMode)
-      || window.parent === window
-      || allowedParentOrigins.length === 0
-    ) {
+    if (!hasValidTopic || window.parent === window || allowedParentOrigins.length === 0) {
       return undefined;
     }
 
     const handleHostMessage = (event) => {
       if (isTrustedAuthMessage(event, allowedParentOrigins, window.parent)) {
         hostOriginRef.current = event.origin;
-        const token = event.data.token.trim();
-        if (token === authTokenRef.current) {
-          if (authRefreshInFlightRef.current) {
-            failAuthRefresh();
-          }
-          return;
-        }
-
-        if (authWaitTimeoutRef.current !== null) {
-          window.clearTimeout(authWaitTimeoutRef.current);
-          authWaitTimeoutRef.current = null;
-        }
-        authRefreshInFlightRef.current = false;
-        authRefreshAttemptedRef.current = false;
+        const { token } = event.data;
+        if (token === authTokenRef.current) return;
         authTokenRef.current = token;
         setAuthToken(token);
         setAuthError('');
-        setTopicsError('');
         setIsLoading(true);
         setError('');
         setConnectionState('connecting');
-        setConnectionError('');
-        setChatSocketAuth(
-          socketRef.current,
-          token,
-          activeTopicIdRef.current,
-        );
-        scheduleProactiveRefresh(token);
         return;
       }
 
@@ -416,7 +221,7 @@ const Chat = () => {
         event.source === window.parent
         && allowedParentOrigins.includes(event.origin)
         && topicInfoMessage?.type === 'SET_TOPIC_INFO'
-        && topicInfoMessage.topicId === activeTopicIdRef.current
+        && topicInfoMessage.topicId === initialTopicId
         && typeof topicInfoMessage.title === 'string'
         && topicInfoMessage.title.trim().length > 0
         && topicInfoMessage.title.trim().length <= 255
@@ -455,52 +260,19 @@ const Chat = () => {
         previousPresenceRef.current = users;
         setOnlineUsers(users);
         setHasPresenceData(true);
-        return;
-      }
-
-      const participants = getTrustedParticipants(event, allowedParentOrigins, window.parent);
-      if (participants !== null) {
-        hostOriginRef.current = event.origin;
-        setParticipantsMap(participants);
       }
     };
 
     window.addEventListener('message', handleHostMessage);
     window.parent.postMessage({ type: 'CHAT_READY' }, parentOrigin || '*');
 
-    return () => {
-      window.removeEventListener('message', handleHostMessage);
-      if (authWaitTimeoutRef.current !== null) {
-        window.clearTimeout(authWaitTimeoutRef.current);
-        authWaitTimeoutRef.current = null;
-      }
-      if (proactiveRefreshTimeoutRef.current !== null) {
-        window.clearTimeout(proactiveRefreshTimeoutRef.current);
-        proactiveRefreshTimeoutRef.current = null;
-      }
-      authRefreshInFlightRef.current = false;
-    };
-  }, [
-    createSystemMessage,
-    failAuthRefresh,
-    hasValidTopic,
-    isInboxMode,
-    parentOrigin,
-    scheduleProactiveRefresh,
-  ]);
+    return () => window.removeEventListener('message', handleHostMessage);
+  }, [hasValidTopic, parentOrigin, createSystemMessage, initialTopicId]);
 
   useEffect(() => {
-    if (!isInboxMode || !authToken) return;
-    const loadTopicsTimer = window.setTimeout(() => {
-      loadTopics();
-    }, 0);
-    return () => window.clearTimeout(loadTopicsTimer);
-  }, [authToken, isInboxMode, loadTopics]);
+    if (!hasValidTopic || !authToken) return undefined;
 
-  useEffect(() => {
-    if (!activeTopicId || !authToken) return undefined;
-
-    const topicId = activeTopicId;
+    const topicId = initialTopicId;
     const token = authToken;
 
     let isMounted = true;
@@ -522,11 +294,6 @@ const Chat = () => {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!response.ok) {
-          if (response.status === 401) {
-            requestAuthRefresh('CHAT_AUTH_REQUIRED');
-            setError('Authentification requise. En attente d’un nouveau token...');
-            return;
-          }
           throw new Error(`Impossible de charger l’historique (${response.status}).`);
         }
         const history = await response.json();
@@ -564,13 +331,6 @@ const Chat = () => {
 
     loadOlderRef.current = () => loadHistoryPage(historyCursorRef.current, true);
     retryHistoryRef.current = () => {
-      if (authWaitTimeoutRef.current !== null) {
-        window.clearTimeout(authWaitTimeoutRef.current);
-        authWaitTimeoutRef.current = null;
-      }
-      authRefreshAttemptedRef.current = false;
-      authRefreshInFlightRef.current = false;
-      setAuthError('');
       setIsLoading(true);
       setError('');
       return loadHistoryPage(null);
@@ -588,12 +348,7 @@ const Chat = () => {
       socket.emit('join_topic', { topicId });
     });
     socket.on('room_joined', ({ topicId: joinedTopicId, history }) => {
-      if (
-        !isMounted
-        || !socket.connected
-        || joinedTopicId !== topicId
-        || activeTopicIdRef.current !== topicId
-      ) return;
+      if (!isMounted || !socket.connected || joinedTopicId !== topicId) return;
 
       isJoiningRoomRef.current = false;
       const joinedMessages = history.map(mapMessageDTO);
@@ -634,12 +389,7 @@ const Chat = () => {
       if (isMounted) {
         isJoiningRoomRef.current = false;
         setConnectionState('reconnecting');
-        if (isAuthenticationSocketError(socketError)) {
-          requestAuthRefresh('CHAT_AUTH_REQUIRED');
-          setConnectionError('Authentification requise. En attente d’un nouveau token...');
-        } else {
-          setConnectionError(socketError.message || 'Connexion au chat impossible.');
-        }
+        setConnectionError(socketError.message || 'Connexion au chat impossible.');
       }
     });
     const onReconnectAttempt = () => {
@@ -655,21 +405,14 @@ const Chat = () => {
     socket.io.on('reconnect_attempt', onReconnectAttempt);
     socket.io.on('reconnect_failed', onReconnectFailed);
     socket.on('new_message', (message) => {
-      if (
-        !isMounted
-        || message.topicId !== topicId
-        || activeTopicIdRef.current !== topicId
-      ) return;
+      if (!isMounted) return;
       setMessages((previous) => {
         if (previous.some((item) => item.id === message.id)) return previous;
         return sortMessagesByTimestamp([...previous, mapMessageDTO(message)]);
           });
     });
     socket.on('message_deleted', ({ topicId: deletedTopicId, messageId }) => {
-      if (
-        deletedTopicId !== topicId
-        || activeTopicIdRef.current !== topicId
-      ) return;
+      if (deletedTopicId !== topicId) return;
       if (isMounted) {
         const timer = pendingDeleteTimeoutsRef.current.get(messageId);
         if (timer !== undefined) window.clearTimeout(timer);
@@ -705,12 +448,7 @@ const Chat = () => {
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [
-    authToken,
-    activeTopicId,
-    notifyHostPresence,
-    requestAuthRefresh,
-  ]);
+  }, [authToken, initialTopicId, hasValidTopic, notifyHostPresence]);
 
   useEffect(() => {
     const jumpTargetMessageId = jumpTargetMessageIdRef.current;
@@ -773,7 +511,7 @@ const Chat = () => {
     return sendChatMessage(
       socketRef.current,
       messageText.trim(),
-      activeTopicId,
+      initialTopicId,
       authUserId,
       replyToMessageId,
     );
@@ -838,7 +576,7 @@ const Chat = () => {
       setDeleteError('La suppression n’a pas été confirmée. Vérifiez la connexion et réessayez.');
     }, 8000);
     pendingDeleteTimeoutsRef.current.set(messageId, timer);
-    socket.emit('delete_message', { topicId: activeTopicId, messageId });
+    socket.emit('delete_message', { topicId: initialTopicId, messageId });
   };
 
   const handleLeave = () => {
@@ -859,7 +597,7 @@ const Chat = () => {
     setConnectionState('connecting');
     isJoiningRoomRef.current = true;
     if (socket.connected) {
-      socket.emit('join_topic', { topicId: activeTopicId });
+      socket.emit('join_topic', { topicId: initialTopicId });
     } else {
       socket.connect();
     }
@@ -871,16 +609,10 @@ const Chat = () => {
   ? authPayload.name.trim()
   : '';
   
-  const onlineCurrentUser = onlineUsers.find((user) => user.id === authUserId);
-  const currentUserDisplay = resolveParticipantDisplay({
-    userId: authUserId,
-    participantsMap,
-    fallbackName: onlineCurrentUser?.name || authUserName,
-  });
   const currentUser = authUserId
-    ? { id: authUserId, name: currentUserDisplay.name }
-    : null;
-  const activeTopic = topics.find((topic) => topic.id === activeTopicId);
+  ? onlineUsers.find((user) => user.id === authUserId)
+    || { id: authUserId, name: authUserName || `Utilisateur ${authUserId.slice(0, 8)}` }
+  : null;
  
   const connectionLabel = {
     connecting: 'Connexion...',
@@ -902,9 +634,8 @@ const Chat = () => {
     );
   }
 
-  const hasInvalidTopic = !isInboxMode && !hasValidTopic;
-  if (hasInvalidTopic || !authToken) {
-    const heading = hasInvalidTopic
+  if (!hasValidTopic || !authToken) {
+    const heading = !hasValidTopic
       ? 'Salon invalide'
       : allowedParentOrigins.length === 0
         ? 'Configuration requise'
@@ -913,7 +644,7 @@ const Chat = () => {
           : !isAllowedParentOrigin
             ? 'Origine hôte non autorisée'
         : 'En attente de l’application hôte';
-    const message = hasInvalidTopic
+    const message = !hasValidTopic
       ? 'Un topicId valide est requis dans l’URL.'
       : allowedParentOrigins.length === 0
         ? 'Configurez VITE_CHAT_PARENT_ORIGINS avec les origines exactes autorisées à intégrer le chat.'
@@ -967,17 +698,11 @@ const Chat = () => {
               <UsersRound size={20} strokeWidth={2.2} />
             </span>
             <div className="chat-topic-heading">
-              <h2>
-                {topicInfo?.title
-                  || activeTopic?.title
-                  || (activeTopicId ? `Salon #${activeTopicId}` : 'Sélectionnez un salon')}
-              </h2>
+              <h2>{topicInfo?.title || `Salon #${initialTopicId}`}</h2>
               <p>
                 {hasPresenceData
                   ? `${onlineUsers.length} participant${onlineUsers.length === 1 ? '' : 's'} en ligne`
-                  : activeTopicId
-                    ? `Salon #${activeTopicId}`
-                    : 'Aucun salon sélectionné'}
+                  : `Salon #${initialTopicId}`}
               </p>
             </div>
           </div>
@@ -992,20 +717,11 @@ const Chat = () => {
                 onClick={() => setIsMembersOpen((isOpen) => !isOpen)}
               >
                 <span className="members-avatars" aria-hidden="true">
-                  {visibleOnlineUsers.map((user) => {
-                    const display = resolveParticipantDisplay({
-                      userId: user.id,
-                      participantsMap,
-                      fallbackName: user.name,
-                    });
-                    return (
-                      <span className="member-avatar" key={user.id}>
-                        {display.avatarUrl
-                          ? <img src={display.avatarUrl} alt="" />
-                          : display.initials}
-                      </span>
-                    );
-                  })}
+                  {visibleOnlineUsers.map((user) => (
+                    <span className="member-avatar" key={user.id}>
+                      {user.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()}
+                    </span>
+                  ))}
                 </span>
                 {additionalOnlineUsers > 0 && (
                   <span className="members-count">+{additionalOnlineUsers}</span>
@@ -1016,11 +732,7 @@ const Chat = () => {
                 id="members-popover"
                 hidden={!isMembersOpen}
               >
-                <UserList
-                  users={onlineUsers}
-                  presenceAvailable={hasPresenceData}
-                  participantsMap={participantsMap}
-                />
+                <UserList users={onlineUsers} presenceAvailable={hasPresenceData} />
               </div>
             </div>
             <button
@@ -1032,9 +744,7 @@ const Chat = () => {
               title={isNightMode ? 'Désactiver le mode nuit' : 'Activer le mode nuit'}
               onClick={() => setIsNightMode((enabled) => !enabled)}
             >
-              {isNightMode
-                ? <Sun size={18} strokeWidth={2} aria-hidden="true" />
-                : <Moon size={18} strokeWidth={2} aria-hidden="true" />}
+              <Moon size={18} strokeWidth={2} aria-hidden="true" />
             </button>
             <div className="connection-status">
               <span
@@ -1073,24 +783,12 @@ const Chat = () => {
         )}
         {deleteError && <p className="chat-notice" role="alert">{deleteError}</p>}
 
-        <div className={`chat-body${isInboxMode ? ' chat-body-inbox' : ''}`}>
-          {isInboxMode && (
-            <TopicList
-              topics={topics}
-              activeTopicId={activeTopicId}
-              isLoading={topicsLoading}
-              error={topicsError}
-              onSelectTopic={handleSelectTopic}
-              onReload={loadTopics}
-            />
-          )}
-          {activeTopicId ? (
-            <div className="messages-section">
+        <div className="chat-body">
+          <div className="messages-section">
             <MessageList
               messages={messages}
               currentUser={currentUser?.id}
               users={onlineUsers}
-              participantsMap={participantsMap}
               onDeleteMessage={handleDeleteMessage}
               onReplyMessage={handleReplyMessage}
               onJumpToMessage={handleJumpToMessage}
@@ -1113,22 +811,15 @@ const Chat = () => {
                 <ArrowDown size={19} strokeWidth={2.4} aria-hidden="true" />
               </button>
             )}
-            </div>
-          ) : (
-            <div className="inbox-empty-pane" role="status">
-              Aucun salon disponible. Utilisez Recharger pour réessayer.
-            </div>
-          )}
+          </div>
         </div>
 
-        {activeTopicId && (
-          <MessageInput
-            onSendMessage={handleSendMessage}
-            disabled={!isConnected}
-            replyTarget={replyTarget}
-            onCancelReply={() => setReplyTarget(null)}
-          />
-        )}
+        <MessageInput
+          onSendMessage={handleSendMessage}
+          disabled={!isConnected}
+          replyTarget={replyTarget}
+          onCancelReply={() => setReplyTarget(null)}
+        />
       </div>
 
       {isDeleteConfirmationOpen && (

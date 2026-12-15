@@ -242,7 +242,3 @@ npm run tokens                          # Génère des JWT HS256 de dev avec UUI
 
 - Host Preview (test manuel du widget) : `http://localhost:5173/embed/host-preview.html`
 - Swagger UI : `http://localhost:3000/docs`
-
-
-#git pull origin main
-##git fetch all 

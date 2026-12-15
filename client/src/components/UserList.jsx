@@ -1,7 +1,6 @@
 import React from 'react';
-import { resolveParticipantDisplay } from '../lib/participantDisplay';
 
-const UserList = ({ users, presenceAvailable, participantsMap }) => (
+const UserList = ({ users, presenceAvailable }) => (
   <section className="user-list" aria-labelledby="online-users-heading">
     <div className="user-list-heading">
       <h3 id="online-users-heading">Membres</h3>
@@ -15,23 +14,19 @@ const UserList = ({ users, presenceAvailable, participantsMap }) => (
       <p className="presence-message">Aucun participant en ligne.</p>
     ) : (
       <ul className="users">
-        {users.map((user) => {
-          const display = resolveParticipantDisplay({
-            userId: user.id,
-            participantsMap,
-            fallbackName: user.name,
-          });
-          return (
-            <li key={user.id} className="user-item">
-              <span className="user-avatar" aria-hidden="true">
-                {display.avatarUrl
-                  ? <img className="user-avatar-image" src={display.avatarUrl} alt="" />
-                  : display.initials}
-              </span>
-              <span className="user-name">{display.name}</span>
-            </li>
-          );
-        })}
+        {users.map((user) => (
+          <li key={user.id} className="user-item">
+            <span className="user-avatar" aria-hidden="true">
+              {user.name
+                .split(/\s+/)
+                .slice(0, 2)
+                .map((part) => part[0])
+                .join('')
+                .toUpperCase() || '?'}
+            </span>
+            <span className="user-name">{user.name}</span>
+          </li>
+        ))}
       </ul>
     )}
   </section>

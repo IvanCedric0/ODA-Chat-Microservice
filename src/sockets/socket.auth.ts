@@ -5,8 +5,7 @@ import type { ServerToClientEvents, ClientToServerEvents } from "../../shared/co
 export interface SocketData {
     userId: string,
     tenantId: string,
-    sessionId?: string,
-    displayName?: string, 
+    sessionId?: string
 }
 
 export type AuthenticatedSocket = Socket<
@@ -34,7 +33,6 @@ export async function socketAuthMiddleware(
         socket.data.userId = user.userId
         socket.data.tenantId = user.tenantId
         if (user.sessionId) socket.data.sessionId = user.sessionId
-        if(user.displayName) socket.data.displayName = user.displayName
 
         return next()
     } catch (err: unknown) {
