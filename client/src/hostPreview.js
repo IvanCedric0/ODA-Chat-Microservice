@@ -7,7 +7,6 @@ const usersInput = document.querySelector('#online-users');
 const frameWrap = document.querySelector('#chat-frame-wrap');
 const frame = document.querySelector('#chat-frame');
 const status = document.querySelector('#host-status');
-const updateAuthButton = document.querySelector('#update-auth');
 const updatePresenceButton = document.querySelector('#update-presence');
 const presenceChannel = typeof BroadcastChannel === 'function'
   ? new BroadcastChannel('oda-chat-host-presence')
@@ -74,16 +73,6 @@ const sendWidgetData = () => {
   const targetOrigin = window.location.origin;
   frame.contentWindow.postMessage({ type: 'SET_AUTH_TOKEN', token: authToken }, targetOrigin);
   frame.contentWindow.postMessage({ type: 'SET_ONLINE_USERS', users: onlineUsers }, targetOrigin);
-  frame.contentWindow.postMessage({
-    type: 'SET_PARTICIPANTS',
-    participants: onlineUsers.map(({ id, name, avatarUrl, role }) => ({
-      userId: id,
-      name,
-      avatarUrl,
-      role,
-    })),
-  }, targetOrigin);
-  updateAuthButton.disabled = false;
   updatePresenceButton.disabled = false;
   setStatus('Le widget a reçu le token et la liste de présence.');
 };
@@ -94,10 +83,6 @@ window.addEventListener('message', (event) => {
   if (event.data?.type === 'CHAT_READY') {
     widgetReady = true;
     sendWidgetData();
-  } else if (event.data?.type === 'CHAT_TOKEN_EXPIRING') {
-    setStatus('Le widget annonce l’expiration prochaine du token. Entrez un nouveau JWT puis cliquez sur Mettre à jour le token.');
-  } else if (event.data?.type === 'CHAT_AUTH_REQUIRED') {
-    setStatus('Le widget demande un nouveau JWT. Entrez-le puis cliquez sur Mettre à jour le token.');
   } else if (event.data?.type === 'CHAT_JOIN' || event.data?.type === 'CHAT_LEAVE') {
     const { topicId, userId } = event.data;
     if (
@@ -160,28 +145,10 @@ form.addEventListener('submit', (event) => {
   currentTopicId = topicId;
   authToken = token;
   widgetReady = false;
-  updateAuthButton.disabled = true;
   updatePresenceButton.disabled = true;
   frameWrap.hidden = false;
   frame.src = `${window.location.origin}${import.meta.env.BASE_URL}?topicId=${encodeURIComponent(topicId)}`;
   setStatus('Chargement du widget...');
-});
-
-updateAuthButton.addEventListener('click', () => {
-  const token = tokenInput.value.trim();
-  if (!token) {
-    setStatus('Entrez un nouveau JWT.');
-    return;
-  }
-
-  authToken = token;
-  if (widgetReady && frame.contentWindow) {
-    frame.contentWindow.postMessage(
-      { type: 'SET_AUTH_TOKEN', token: authToken },
-      window.location.origin,
-    );
-    setStatus('Nouveau token envoyé au widget.');
-  }
 });
 
 updatePresenceButton.addEventListener('click', () => {
@@ -192,15 +159,6 @@ updatePresenceButton.addEventListener('click', () => {
         { type: 'SET_ONLINE_USERS', users: onlineUsers },
         window.location.origin,
       );
-      frame.contentWindow.postMessage({
-        type: 'SET_PARTICIPANTS',
-        participants: onlineUsers.map(({ id, name, avatarUrl, role }) => ({
-          userId: id,
-          name,
-          avatarUrl,
-          role,
-        })),
-      }, window.location.origin);
       setStatus('Liste de présence envoyée au widget.');
     }
   } catch (error) {

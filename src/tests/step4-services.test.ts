@@ -79,7 +79,6 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
             serviceName: 'forum',
             title: 'Topic Test',
             createdAt: new Date(),
-            externalRef: null,
           };
         },
         isParticipant: async (topicId: number, userId: string) => {
@@ -103,7 +102,6 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
             id: BigInt(fakeMessages.size + 1),
             topicId: input.topicId,
             senderId: input.senderId,
-            senderName: null,
             content: input.content,
             isDeleted: false,
             createdAt: new Date(),
@@ -183,7 +181,6 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
           isDeleted: false,
           createdAt: new Date(),
           replyToMessageId: null,
-          senderName: null,
         });
 
         const messages = await service.getTopicMessages(1, USER_10, 50, undefined, TENANT_A);
@@ -251,7 +248,6 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
           isDeleted: false,
           createdAt: new Date(),
           replyToMessageId: null,
-          senderName: null,
         });
 
         const reply = await service.postMessage(1, USER_10, 'Ma réponse', TENANT_A, 1);
@@ -271,7 +267,6 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
           isDeleted: false,
           createdAt: new Date(),
           replyToMessageId: null,
-          senderName: null,
         });
         const createCalls = calls.createMessage;
 
@@ -293,7 +288,6 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
           isDeleted: false,
           createdAt: new Date(),
           replyToMessageId: null,
-          senderName: null,
         });
       });
 
