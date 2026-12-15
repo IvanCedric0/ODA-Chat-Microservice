@@ -1,4 +1,4 @@
-# Micro-service Chat (`oda-chat-service`)
+# Micro-service Chat (`oda-chat-service`) V2
 
 Micro-service de messagerie instantanée temps réel multi-tenant pour **ODC Campus**, conçu avec **Fastify 5**, **Socket.io**, **Prisma 7** (`@prisma/adapter-pg`), **PostgreSQL** (schéma `chat`), **RabbitMQ** (`amqplib`) et un widget embarqué **React 19** (`/embed/`).
 
@@ -7,6 +7,7 @@ Micro-service de messagerie instantanée temps réel multi-tenant pour **ODC Cam
 - Contrat d'intégration du widget : [`CONTRACT.md`](./CONTRACT.md)
 
 ---
+
 
 ## 1. Identité, Sécurité & Isolation Multi-tenant
 
