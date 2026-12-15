@@ -12,7 +12,8 @@ export function toTopicDTO(topic: TopicWithParticipants): TopicDTO {
         tenantId: topic.tenantId,
         serviceName: topic.serviceName,
         title: topic.title,
-        participantIds: topic.participants.map((p) => p.userId) ?? []
+        externalRef: topic.externalRef ?? null,
+        participants: topic.participants.map((p) => ({userId: p.userId, displayName: p.displayName ?? null})) ?? []
     }
 }
 

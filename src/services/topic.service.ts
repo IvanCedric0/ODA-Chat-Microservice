@@ -1,4 +1,4 @@
-import type { CreateTopicInput, TopicDTO } from "../../shared/contracts.js";
+import type { CreateTopicInput, TopicDTO, TopicParticipantInput } from "../../shared/contracts.js";
 import type { TopicParticipant } from "../generated/prisma/client.js";
 import { TopicRepository, topicRepository } from "../repositories/topic.repo.js";
 import { isUuid } from "./auth.service.js";
@@ -25,6 +25,22 @@ export class TopicService {
         }
     }
 
+    private normalizeParticipant(participants: TopicParticipantInput[]): {userId: string, displayName?: string}[] {
+        
+        return participants.map(({userId, displayName}) => {
+            if (!isUuid(userId)) {
+                throw new Error('INVALID_PARTICIPANT_ID')
+            }
+            if(displayName == null) {
+                return {userId: userId.toLowerCase()}
+            }
+            if (typeof displayName !== 'string' ||  !displayName.trim()) {
+                throw new Error('INVALID_DISPLAY_NAME')
+            }
+            return {userId: userId.toLowerCase(), displayName: displayName.trim()}
+        })
+    }
+
     async createTopic(body: CreateTopicInput): Promise<TopicDTO> {
         if (!body.title?.trim() || !body.serviceName?.trim()) {
             throw new Error('TITLE_OR_SERVICE_NAME_MISSING')
@@ -32,37 +48,18 @@ export class TopicService {
         if (!isUuid(body.tenantId)) {
             throw new Error('INVALID_TENANT_ID')
         }
-        if (!Array.isArray(body.participantIds) || body.participantIds.length === 0) {
+        if (!Array.isArray(body.participants) || body.participants.length === 0) {
             throw new Error('PARTICIPANTS_REQUIRED')
         }
-        const normalizedParticipantIds = body.participantIds.map((id) => {
-            if (!isUuid(id)) {
-                throw new Error('INVALID_PARTICIPANT_ID')
-            }
-            return id.toLowerCase()
-        })
-        
-        let normalizedParticipants: {userId: string, displayName: string}[] | undefined
-
-        if(body.participants && body.participants.length > 0){
-            normalizedParticipants = body.participants.map(({userId, displayName}) => {
-                if (!isUuid(userId)) {
-                    throw new Error('INVALID_PARTICIPANT_ID')
-                }
-                if (typeof displayName !== 'string' ||  !displayName.trim()) {
-                    throw new Error('INVALID_DISPLAY_NAME')
-                }
-                return {userId: userId.toLowerCase(), displayName}
-            })
-        }
+       
+        const normalizedParticipants: TopicParticipantInput[] = this.normalizeParticipant(body.participants)
 
         const created = await this.repo.createTopicWithParticipants({
             ...body,
             tenantId: body.tenantId.toLowerCase(),
             serviceName: body.serviceName.trim(),
             title: body.title.trim(),
-            participantIds: normalizedParticipantIds,
-            participants: !normalizedParticipants ? undefined : normalizedParticipants
+            participants: normalizedParticipants
         })
         return toTopicDTO(created)
     }
@@ -80,17 +77,11 @@ export class TopicService {
         return toTopicDTO(topic)
     }
     
-    async addParticipants(topicId: number, participants: string[], tenantId?: string): Promise<TopicDTO> {
+    async addParticipants(topicId: number, participants: TopicParticipantInput[], tenantId?: string): Promise<TopicDTO> {
         if (!Array.isArray(participants) || participants.length === 0) {
             throw new Error('PARTICIPANTS_REQUIRED')
         }
-        const normalizedParticipants = participants.map((id) => {
-            if (!isUuid(id)) {
-                throw new Error('INVALID_PARTICIPANT_ID')
-            }
-            return id.toLowerCase()
-        })
-
+        const normalizedParticipants =  this.normalizeParticipant(participants)
         const topic = await this.repo.findTopicByIdWithParticipants(topicId, tenantId)
         if (!topic || (tenantId && topic.tenantId !== tenantId)) {
             throw new Error('TOPIC_NOT_FOUND')

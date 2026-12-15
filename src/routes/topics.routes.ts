@@ -12,6 +12,19 @@ function resolveOptionalTenantHeader(headerValue: string | string[] | undefined)
     return headerValue.trim().toLowerCase();
 }
 
+const participantInputSchema = {
+    type: 'array',
+    minItems: 1,
+    items: {
+        type: 'object',
+        required: ['userId'],
+        properties: {
+            userId: { type: 'string', format: 'uuid' },
+            displayName: { type: 'string' },
+        },
+    },
+}
+
 export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
  
     fastify.addHook('preHandler', requireServiceAuth)
@@ -23,7 +36,11 @@ export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
             tenantId: {type: 'string', format: 'uuid'},
             serviceName: {type: 'string'},
             title: {type: 'string'},
-            participantIds: {type: 'array', items: {type: 'string', format: 'uuid'}}
+            externalRef: {type: ['string', 'null']},
+            participants: {type: 'array', items: {type: 'object', properties: {
+                userId: {type: 'string', format: 'uuid'},
+                displayName: {type: ['string', 'null']} 
+            }}}
         }
     }
 
@@ -36,16 +53,12 @@ export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
             ],
             body: {
                 type: 'object',
-                required: ['serviceName', 'title', 'participantIds'],
+                required: ['serviceName', 'title', 'participants'],
                 properties: {
                    tenantId: {type: 'string', format: 'uuid'},
                    serviceName: {type: 'string', minLength: 1},
                    title: {type: 'string', minLength: 1},
-                   participantIds: {type: 'array', items: {type: 'string', format: 'uuid'}, minItems: 1},
-                   participants: {type: 'array', items: {
-                    type: 'object',   
-                    properties: {userId: {type: 'string', format: 'uuid'}, displayName: {type: 'string'}}}
-                   }
+                   participants: participantInputSchema
                 }
             },
             response: {
@@ -95,9 +108,9 @@ export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
             },
             body: {
                 type: 'object',
-                required: ['userIds'],
+                required: ['participants'],
                 properties: {
-                    userIds: {type: 'array', items: {type: 'string', format: 'uuid'}, minItems: 1}
+                    participants: participantInputSchema
                 }
             },
             response: {
@@ -106,13 +119,13 @@ export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
         }
     }
 
-    fastify.post<{Params: {topicId: string}; Body: {userIds: string[]}; Reply: TopicDTO | {error: string}}>('/:topicId/participants', AddParticpantsOpts, async (req, res) => {
+    fastify.post<{Params: {topicId: string}; Body: {participants: {userId: string, displayName?:string }[]}; Reply: TopicDTO | {error: string}}>('/:topicId/participants', AddParticpantsOpts, async (req, res) => {
         const topicId = Number(req.params.topicId)
-        const {userIds} = req.body
+        const {participants} = req.body
 
         try {
             const tenantId = resolveOptionalTenantHeader(req.headers['x-tenant-id'])
-            const topic = await topicService.addParticipants(topicId, userIds, tenantId)
+            const topic = await topicService.addParticipants(topicId, participants, tenantId)
             return res.code(200).send(topic)
         } catch (err: any) {
             fastify.log.error(err, "Error adding participants to topic")

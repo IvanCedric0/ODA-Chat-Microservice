@@ -50,7 +50,7 @@ describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageReposit
         tenantId: TENANT_A,
         serviceName: 'forum',
         title: 'Salon Test Repositories',
-        participantIds: [USER_1, USER_2]
+        participants: [{ userId: USER_1 }, { userId: USER_2 }]
       });
 
       assert.ok(topic, 'Le topic doit être retourné');
@@ -90,31 +90,32 @@ describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageReposit
       // USER_1 et USER_2 sont membres
       const isMember1 = await topicRepository.isParticipant(createdTopicId, USER_1);
       const isMember2 = await topicRepository.isParticipant(createdTopicId, USER_2);
-      assert.strictEqual(isMember1, true, 'USER_1 doit être reconnu comme participant');
-      assert.strictEqual(isMember2, true, 'USER_2 doit être reconnu comme participant');
+      assert.strictEqual(isMember1?.userId, USER_1, 'USER_1 doit être reconnu comme participant');
+      assert.strictEqual(isMember2?.userId, USER_2, 'USER_2 doit être reconnu comme participant');
 
       // OUTSIDER_USER n'est pas membre
       const isNotMember = await topicRepository.isParticipant(createdTopicId, OUTSIDER_USER);
-      assert.strictEqual(isNotMember, false, 'Un utilisateur non inscrit doit retourner false');
+      assert.strictEqual(isNotMember, null, 'Un utilisateur non inscrit doit retourner null');
     });
 
     it('doit ajouter des participants en ignorant les doublons sans planter (addParticipants avec skipDuplicates)', async () => {
       // USER_2 est déjà dans le salon, USER_3 est nouveau
-      const result = await topicRepository.addParticipants(createdTopicId, [USER_2, USER_3]);
+      const result = await topicRepository.addParticipants(createdTopicId, [{ userId: USER_2 }, { userId: USER_3, displayName: 'User 3' }]);
 
       assert.ok(result, 'L\'opération doit réussir sans lever d\'erreur P2002');
       assert.strictEqual(result.count, 1, 'Seul 1 participant (USER_3) doit avoir été inséré');
 
       // Vérifier que USER_3 est maintenant membre
       const isMember3 = await topicRepository.isParticipant(createdTopicId, USER_3);
-      assert.strictEqual(isMember3, true, 'Le nouveau membre USER_3 doit être présent');
+      assert.strictEqual(isMember3?.userId, USER_3, 'Le nouveau membre USER_3 doit être présent');
+      assert.strictEqual(isMember3?.displayName, 'User 3');
     });
 
     it('doit supprimer un participant du salon (deleteParticipant)', async () => {
       await topicRepository.deleteParticipant(createdTopicId, USER_3);
 
       const stillMember = await topicRepository.isParticipant(createdTopicId, USER_3);
-      assert.strictEqual(stillMember, false, 'Le membre USER_3 ne doit plus être dans le salon');
+      assert.strictEqual(stillMember, null, 'Le membre USER_3 ne doit plus être dans le salon');
     });
   });
 
@@ -205,7 +206,7 @@ describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageReposit
         tenantId: TENANT_A,
         serviceName: 'forum',
         title: 'Salon Dédié Test Pagination',
-        participantIds: [PAGINATION_USER_1, PAGINATION_USER_2]
+        participants: [{ userId: PAGINATION_USER_1 }, { userId: PAGINATION_USER_2 }]
       });
 
       try {

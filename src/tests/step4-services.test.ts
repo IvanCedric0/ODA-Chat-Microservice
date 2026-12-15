@@ -85,8 +85,8 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
         isParticipant: async (topicId: number, userId: string) => {
           calls.isParticipant++;
           const topic = fakeTopics.get(topicId);
-          if (!topic) return false;
-          return topic.participants.has(userId);
+          if (!topic || !topic.participants.has(userId)) return null;
+          return { topicId, userId, joinedAt: new Date(), displayName: null };
         },
       };
 
@@ -254,7 +254,7 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
           senderName: null,
         });
 
-        const reply = await service.postMessage(1, USER_10, 'Ma réponse', TENANT_A, 1);
+        const reply = await service.postMessage(1, USER_10, 'Ma réponse', TENANT_A, undefined, 1);
         assert.strictEqual(fakeMessages.get(reply.id)?.replyToMessageId, 1n);
         assert.deepStrictEqual(reply.replyTo, {
           id: 1,
@@ -276,7 +276,7 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
         const createCalls = calls.createMessage;
 
         await assert.rejects(
-          () => service.postMessage(1, USER_10, 'Référence interdite', TENANT_A, 50),
+          () => service.postMessage(1, USER_10, 'Référence interdite', TENANT_A, undefined, 50),
           /MESSAGE_NOT_FOUND/,
         );
         assert.strictEqual(calls.createMessage, createCalls);

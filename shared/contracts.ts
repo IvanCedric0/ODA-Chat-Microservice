@@ -15,6 +15,11 @@ export interface TopicSummaryDTO {
     lastMessage?: MessageDTO | null;
 }
 
+export interface TopicParticipantInput {
+    userId: string;
+    displayName?: string;
+}
+
 export interface MessageDTO {
     id: number;
     topicId: number;
@@ -32,9 +37,7 @@ export interface TopicDTO {
     serviceName: string;
     title: string;
     externalRef?: string | null;
-    participantIds: string[];
     participants?: {userId: string, displayName?: string | null}[];
-
 }
 
 export interface ClientToServerEvents {
@@ -55,7 +58,7 @@ export interface CreateTopicInput {
     serviceName: string;
     title: string;
     externalRef?: string | undefined;
-    participants: { userId: string; displayName?: string; }[];
+    participants: TopicParticipantInput[];
 }
 
 export interface CreateMessageInput {

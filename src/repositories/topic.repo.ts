@@ -1,6 +1,6 @@
 import type { PrismaClient } from "../generated/prisma/client.js";
 import {prisma} from "../config/prisma.js"
-import type { CreateTopicInput } from "../../shared/contracts.js";
+import type { CreateTopicInput, TopicParticipantInput } from "../../shared/contracts.js";
 
 // Add findTopicsByServiceName for sercices calling
 
@@ -14,14 +14,10 @@ export class TopicRepository {
                     title: body.title,
                     tenantId: body.tenantId,
                     participants: {
-                        create: body.participants !== undefined ? 
-                            body.participants.map(({userId, displayName}) => ({
-                                userId: userId, displayName: displayName
-                            })) : 
-                            (body.participantIds ?? []).map((userId) => ({
-                                userId: userId
-                            }))
-                    }
+                        create: (body.participants ?? []).map(({userId, displayName}) => ({
+                            userId: userId, displayName: displayName ?? null
+                        })) 
+                   }
                 },
                 include: {
                     participants: true
@@ -54,11 +50,11 @@ export class TopicRepository {
             return participant 
         }
 
-        async addParticipants(topicId: number, userIds: string[]){
+        async addParticipants(topicId: number, participants: TopicParticipantInput[]){
             return this.db.topicParticipant.createMany({
-                data: (userIds ?? []).map((userId) => ({
-                    topicId, userId
-                })),
+                data: (participants ?? []).map(({userId, displayName}) => ({
+                    topicId, userId: userId, displayName: displayName ?? null
+                })), 
                 skipDuplicates: true, // PostgreSQL ignore silencieusement les doublons (ON CONFLICT DO NOTHING) ! 
             })
         }

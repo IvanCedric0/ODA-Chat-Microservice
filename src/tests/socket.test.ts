@@ -101,7 +101,7 @@ test("Socket.IO authenticates users, joins authorized topics, and relays message
             }
             return [];
         },
-        postMessage: async (topicId, senderId, content, _tenantId, replyToMessageId) => {
+        postMessage: async (topicId, senderId, content, _tenantId, senderName, replyToMessageId) => {
             if (topicId !== 7 || (senderId !== USER_10 && senderId !== USER_20)) {
                 throw new Error("FORBIDDEN_NOT_PARTICIPANT");
             }
@@ -115,6 +115,7 @@ test("Socket.IO authenticates users, joins authorized topics, and relays message
                 id: storedMessages.size + 1,
                 topicId,
                 senderId,
+                senderName: senderName ?? null,
                 content: content.trim(),
                 isDeleted: false,
                 createdAt: new Date().toISOString(),

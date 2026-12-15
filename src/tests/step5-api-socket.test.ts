@@ -329,7 +329,12 @@ describe('Étape 5 : Tests d\'Intégration API REST & Socket.io', () => {
       const unauth = await serverContext.fastify.inject({
         method: 'POST',
         url: '/api/v1/topics',
-        payload: { tenantId: TENANT_A, serviceName: 'forum', title: 'Test Step 5', participantIds: [USER_101, USER_102] },
+        payload: {
+          tenantId: TENANT_A,
+          serviceName: 'forum',
+          title: 'Test Step 5',
+          participants: [{ userId: USER_101, displayName: 'Alice' }, { userId: USER_102 }],
+        },
       });
       assert.strictEqual(unauth.statusCode, 401);
 
@@ -337,14 +342,22 @@ describe('Étape 5 : Tests d\'Intégration API REST & Socket.io', () => {
         method: 'POST',
         url: '/api/v1/topics',
         headers: { 'x-service-key': env.serviceKey },
-        payload: { tenantId: TENANT_A, serviceName: 'forum', title: 'Test Step 5', participantIds: [USER_101, USER_102] },
+        payload: {
+          tenantId: TENANT_A,
+          serviceName: 'forum',
+          title: 'Test Step 5',
+          participants: [{ userId: USER_101, displayName: 'Alice' }, { userId: USER_102 }],
+        },
       });
       assert.strictEqual(createdRes.statusCode, 201);
 
       const topic = createdRes.json() as TopicDTO;
       assert.ok(topic.id > 0);
       assert.strictEqual(topic.tenantId, TENANT_A);
-      assert.deepStrictEqual([...topic.participantIds].sort(), [USER_101, USER_102].sort());
+      assert.deepStrictEqual(
+        (topic.participants ?? []).map((p) => p.userId).sort(),
+        [USER_101, USER_102].sort(),
+      );
       createdTopicId = topic.id;
     });
 
