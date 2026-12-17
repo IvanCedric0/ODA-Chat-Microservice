@@ -104,6 +104,7 @@ const Chat = () => {
       ? 'Le token fourni dans l’URL a été ignoré. Le chat attend le token sécurisé de l’application hôte.'
       : '',
   );
+  const [isAuthRefreshPending, setIsAuthRefreshPending] = useState(false);
 
   const messageListRef = useRef(null);
   const deleteConfirmationCancelRef = useRef(null);
@@ -167,6 +168,7 @@ const Chat = () => {
       authWaitTimeoutRef.current = null;
     }
     authRefreshInFlightRef.current = false;
+    setIsAuthRefreshPending(false);
     setAuthError(authRefreshError);
     setTopicsError(authRefreshError);
     setError(authRefreshError);
@@ -189,6 +191,7 @@ const Chat = () => {
       return;
     }
 
+    setIsAuthRefreshPending(true);
     authWaitTimeoutRef.current = window.setTimeout(
       failAuthRefresh,
       authRefreshTimeoutMs,
@@ -394,6 +397,7 @@ const Chat = () => {
         }
         authRefreshInFlightRef.current = false;
         authRefreshAttemptedRef.current = false;
+        setIsAuthRefreshPending(false);
         authTokenRef.current = token;
         setAuthToken(token);
         setAuthError('');
@@ -943,7 +947,7 @@ const Chat = () => {
     );
   }
 
-  if (error && !messages.length) {
+  if (error && !messages.length && !isAuthRefreshPending) {
     return (
       <div className="login-container">
         <div className="login-form">
@@ -1064,11 +1068,13 @@ const Chat = () => {
 
         {connectionError && <p className="chat-notice" role="alert">{connectionError}</p>}
         {error && (
-          <p className="chat-notice" role="alert">
+          <p className="chat-notice" role={isAuthRefreshPending ? 'status' : 'alert'}>
             {error}
-            <button type="button" onClick={() => retryHistoryRef.current?.()}>
-              Réessayer l’historique
-            </button>
+            {!isAuthRefreshPending && (
+              <button type="button" onClick={() => retryHistoryRef.current?.()}>
+                Réessayer l’historique
+              </button>
+            )}
           </p>
         )}
         {deleteError && <p className="chat-notice" role="alert">{deleteError}</p>}
