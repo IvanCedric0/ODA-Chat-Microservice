@@ -83,6 +83,7 @@ const Chat = () => {
       ? 'Le token fourni dans l’URL a été ignoré. Le chat attend le token sécurisé de l’application hôte.'
       : '',
   );
+  const [isAuthRefreshPending, setIsAuthRefreshPending] = useState(false);
 
   const messageListRef = useRef(null);
   const deleteConfirmationCancelRef = useRef(null);
@@ -120,6 +121,153 @@ const Chat = () => {
       timestamp,
       isSystem: true,
     };
+  }, []);
+
+  const postHostMessage = useCallback((type) => {
+    if (
+      window.parent === window
+      || !hostOriginRef.current
+    ) {
+      return false;
+    }
+
+    window.parent.postMessage({ type }, hostOriginRef.current);
+    return true;
+  }, []);
+
+  const failAuthRefresh = useCallback(() => {
+    if (authWaitTimeoutRef.current !== null) {
+      window.clearTimeout(authWaitTimeoutRef.current);
+      authWaitTimeoutRef.current = null;
+    }
+    authRefreshInFlightRef.current = false;
+    setIsAuthRefreshPending(false);
+    setAuthError(authRefreshError);
+    setTopicsError(authRefreshError);
+    setError(authRefreshError);
+    setConnectionError(authRefreshError);
+    setConnectionState('disconnected');
+  }, []);
+
+  const requestAuthRefresh = useCallback((type) => {
+    if (
+      authRefreshInFlightRef.current
+      || authRefreshAttemptedRef.current
+    ) {
+      return;
+    }
+
+    authRefreshAttemptedRef.current = true;
+    authRefreshInFlightRef.current = true;
+    if (!postHostMessage(type)) {
+      failAuthRefresh();
+      return;
+    }
+
+    setIsAuthRefreshPending(true);
+    authWaitTimeoutRef.current = window.setTimeout(
+      failAuthRefresh,
+      authRefreshTimeoutMs,
+    );
+  }, [failAuthRefresh, postHostMessage]);
+
+  const scheduleProactiveRefresh = useCallback((token) => {
+    if (proactiveRefreshTimeoutRef.current !== null) {
+      window.clearTimeout(proactiveRefreshTimeoutRef.current);
+      proactiveRefreshTimeoutRef.current = null;
+    }
+
+    const expiryMs = getTokenExpiryMs(token);
+    if (expiryMs === null) return;
+
+    const delayMs = Math.max(1000, expiryMs - Date.now() - 60_000);
+    proactiveRefreshTimeoutRef.current = window.setTimeout(() => {
+      requestAuthRefresh('CHAT_TOKEN_EXPIRING');
+    }, delayMs);
+  }, [requestAuthRefresh]);
+
+  const selectTopic = useCallback((topicId) => {
+    if (activeTopicIdRef.current === topicId) return;
+
+    activeTopicIdRef.current = topicId;
+    setActiveTopicId(topicId);
+    setTopicInfo(null);
+    setMessages([]);
+    setOnlineUsers([]);
+    setHasPresenceData(false);
+    setReplyTarget(null);
+    setPendingDeleteIds([]);
+    setDeleteConfirmationId(null);
+    setConnectionState('connecting');
+    setConnectionError('');
+    setDeleteError('');
+    setHistoryError('');
+    setError('');
+    setHasMoreHistory(false);
+    setIsLoading(Boolean(topicId));
+    historyCursorRef.current = null;
+    isLoadingOlderRef.current = false;
+    isJoiningRoomRef.current = false;
+    previousPresenceRef.current = null;
+    pendingDeleteTimeoutsRef.current.forEach((timer) => window.clearTimeout(timer));
+    pendingDeleteTimeoutsRef.current.clear();
+  }, [setDeleteConfirmationId, setReplyTarget]);
+
+  useEffect(() => {
+    selectTopicRef.current = selectTopic;
+  }, [selectTopic]);
+
+  const loadTopics = useCallback(async () => {
+    if (!authToken) return;
+
+    setTopicsLoading(true);
+    setTopicsError('');
+    try {
+      const response = await fetch(`${apiBasePath}/api/v1/topics`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (!response.ok) {
+        if (response.status === 401) {
+          requestAuthRefresh('CHAT_AUTH_REQUIRED');
+          setTopicsError('Authentification requise. En attente d’un nouveau token...');
+          return;
+        }
+        throw new Error(`Impossible de charger les salons (${response.status}).`);
+      }
+
+      const topicsPayload = await response.json();
+      const normalizedTopics = normalizeTopicSummaries(topicsPayload);
+      if (normalizedTopics === null) {
+        throw new Error('La liste des salons reçue est invalide.');
+      }
+
+      const filteredTopics = serviceName
+        ? normalizedTopics.filter((topic) => topic.serviceName === serviceName)
+        : normalizedTopics;
+      setTopics(filteredTopics);
+
+      const currentTopicId = activeTopicIdRef.current;
+      const currentTopicExists = filteredTopics.some(
+        (topic) => topic.id === currentTopicId,
+      );
+      if (!currentTopicExists) {
+        selectTopicRef.current?.(filteredTopics[0]?.id ?? null);
+      }
+      if (filteredTopics.length === 0) {
+        setIsLoading(false);
+      }
+    } catch (loadError) {
+      setTopicsError(loadError.message || 'Impossible de charger les salons.');
+      setIsLoading(false);
+    } finally {
+      setTopicsLoading(false);
+    }
+  }, [authToken, requestAuthRefresh, serviceName]);
+
+  const handleSelectTopic = useCallback((topicId) => {
+    selectTopic(topicId);
+    loadTopics();
+  }, [loadTopics, selectTopic]);
   }, [initialTopicId]);
 
   useEffect(() => {
@@ -205,6 +353,21 @@ const Chat = () => {
     const handleHostMessage = (event) => {
       if (isTrustedAuthMessage(event, allowedParentOrigins, window.parent)) {
         hostOriginRef.current = event.origin;
+        const token = event.data.token.trim();
+        if (token === authTokenRef.current) {
+          if (authRefreshInFlightRef.current) {
+            failAuthRefresh();
+          }
+          return;
+        }
+
+        if (authWaitTimeoutRef.current !== null) {
+          window.clearTimeout(authWaitTimeoutRef.current);
+          authWaitTimeoutRef.current = null;
+        }
+        authRefreshInFlightRef.current = false;
+        authRefreshAttemptedRef.current = false;
+        setIsAuthRefreshPending(false);
         const { token } = event.data;
         if (token === authTokenRef.current) return;
         authTokenRef.current = token;
@@ -674,7 +837,7 @@ const Chat = () => {
     );
   }
 
-  if (error && !messages.length) {
+  if (error && !messages.length && !isAuthRefreshPending) {
     return (
       <div className="login-container">
         <div className="login-form">
@@ -774,11 +937,13 @@ const Chat = () => {
 
         {connectionError && <p className="chat-notice" role="alert">{connectionError}</p>}
         {error && (
-          <p className="chat-notice" role="alert">
+          <p className="chat-notice" role={isAuthRefreshPending ? 'status' : 'alert'}>
             {error}
-            <button type="button" onClick={() => retryHistoryRef.current?.()}>
-              Réessayer l’historique
-            </button>
+            {!isAuthRefreshPending && (
+              <button type="button" onClick={() => retryHistoryRef.current?.()}>
+                Réessayer l’historique
+              </button>
+            )}
           </p>
         )}
         {deleteError && <p className="chat-notice" role="alert">{deleteError}</p>}
