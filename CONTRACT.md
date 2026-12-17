@@ -30,7 +30,7 @@ Accord sur les modalités de lancement du widget embarqué et d'appel au service
 - **Documentation Swagger :** [http://localhost:3000/docs](http://localhost:3000/docs) (pour créer des salons de test en un clic, sans avoir à demander).
 ### Endpoints & Socket.io derrière Traefik (`BASE_PATH=/api/chat`)
 - **REST Service-à-Service (`x-service-key`) :**
-  - `POST /api/chat/api/v1/topics` — body : `{ tenantId, serviceName, title, participants }`
+  - `POST /api/chat/api/v1/topics` — body : `{ tenantId, serviceName, title, participants, externalRef? }`
   - `POST /api/chat/api/v1/topics/:topicId/participants` — body : `{participants: [{ userId, displayName? }]}`
   - `DELETE /api/chat/api/v1/topics/:topicId/participants/:userId`
 - **REST Utilisateur (`Authorization: Bearer <jwt>`) :**

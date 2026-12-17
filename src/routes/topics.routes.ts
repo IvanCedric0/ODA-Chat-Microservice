@@ -58,11 +58,13 @@ export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
                    tenantId: {type: 'string', format: 'uuid'},
                    serviceName: {type: 'string', minLength: 1},
                    title: {type: 'string', minLength: 1},
+                   externalRef: {type: 'string', minLength: 1, maxLength: 128},
                    participants: participantInputSchema
                 }
             },
             response: {
-                201: topicResponseSchema
+                201: topicResponseSchema,
+                200: topicResponseSchema
             }
         }
     }
@@ -81,11 +83,11 @@ export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
                 return res.code(400).send({ error: 'TENANT_ID_REQUIRED' })
             }
 
-            const topic = await topicService.createTopic({
+            const {topic, created} = await topicService.createTopic({
                 ...req.body,
                 tenantId,
             })
-            return res.code(201).send(topic)
+            return res.code(created ? 201 : 200).send(topic)
         } catch (err: any) {
             fastify.log.error(err, "Error creating topic")
             return res.code(400).send({error: err.message})

@@ -1,5 +1,5 @@
 import type { CreateTopicInput, TopicDTO, TopicParticipantInput } from "../../shared/contracts.js";
-import type { TopicParticipant } from "../generated/prisma/client.js";
+import { Prisma, type Topic, type TopicParticipant } from "../generated/prisma/client.js";
 import { TopicRepository, topicRepository } from "../repositories/topic.repo.js";
 import { isUuid } from "./auth.service.js";
 import { toTopicDTO } from "./mapper.js";
@@ -40,8 +40,23 @@ export class TopicService {
             return {userId: userId.toLowerCase(), displayName: displayName.trim()}
         })
     }
+    
+    private normalizeExternalRef(externalRef?:string) {
+        if (!externalRef || externalRef?.trim().length < 1) return undefined
+        return externalRef.trim()
+    }
 
-    async createTopic(body: CreateTopicInput): Promise<TopicDTO> {
+    private async mergeParticipantsAndReturn(foundTopic: Topic, participants: TopicParticipantInput[]){
+        await this.repo.addParticipants(foundTopic.id, participants)
+            const updatedTopic = await this.repo.findTopicByIdWithParticipants(foundTopic.id, foundTopic.tenantId)
+            if (!updatedTopic) {
+                throw new Error('TOPIC_NOT_FOUND')
+            }
+        return {topic: toTopicDTO(updatedTopic), created: false}
+
+    }
+
+    async createTopic(body: CreateTopicInput): Promise<{topic: TopicDTO, created: boolean}> {
         if (!body.title?.trim() || !body.serviceName?.trim()) {
             throw new Error('TITLE_OR_SERVICE_NAME_MISSING')
         }
@@ -51,17 +66,45 @@ export class TopicService {
         if (!Array.isArray(body.participants) || body.participants.length === 0) {
             throw new Error('PARTICIPANTS_REQUIRED')
         }
-       
+        
+        
         const normalizedParticipants: TopicParticipantInput[] = this.normalizeParticipant(body.participants)
-
-        const created = await this.repo.createTopicWithParticipants({
+        const normalizedExternalRef = this.normalizeExternalRef(body.externalRef)
+        
+        const normalizedBody = {
             ...body,
             tenantId: body.tenantId.toLowerCase(),
-            serviceName: body.serviceName.trim(),
+            serviceName: body.serviceName.trim().toLowerCase(),
             title: body.title.trim(),
-            participants: normalizedParticipants
-        })
-        return toTopicDTO(created)
+            participants: normalizedParticipants,
+            externalRef: normalizedExternalRef
+        }
+
+        if(!normalizedExternalRef){
+            const created = await this.repo.createTopicWithParticipants(normalizedBody)
+            return {topic: toTopicDTO(created), created: true}
+        }
+        const foundTopic = await this.repo.findByExternalRef(normalizedBody.tenantId, normalizedBody.serviceName, normalizedExternalRef)
+        if (foundTopic) {
+            return await this.mergeParticipantsAndReturn(foundTopic, normalizedParticipants)
+        } else {
+            try{ 
+                const createdTopic = await this.repo.createTopicWithParticipants(normalizedBody)
+                return {topic: toTopicDTO(createdTopic), created: true}
+            } catch(err: unknown) {
+                // Prisma P2002 (concurrent request won the race!)
+                if(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+                    // Race condition: re-fetch by (tenantId, serviceName, externalRef) & merge participants
+                    const foundTopic = await this.repo.findByExternalRef(normalizedBody.tenantId, normalizedBody.serviceName, normalizedExternalRef)
+                    if (!foundTopic) {
+                        throw new Error('TOPIC_NOT_FOUND')
+                    }
+                return await this.mergeParticipantsAndReturn(foundTopic, normalizedParticipants)
+                }
+                throw err
+            }
+        }
+
     }
     
     async getTopicById(topicId: number, userId: string, tenantId?: string): Promise<TopicDTO> {

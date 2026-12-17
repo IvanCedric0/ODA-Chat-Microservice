@@ -13,6 +13,7 @@ export class TopicRepository {
                     serviceName: body.serviceName,
                     title: body.title,
                     tenantId: body.tenantId,
+                    externalRef: body.externalRef ?? null,
                     participants: {
                         create: (body.participants ?? []).map(({userId, displayName}) => ({
                             userId: userId, displayName: displayName ?? null
@@ -74,5 +75,13 @@ export class TopicRepository {
             data: {displayName},
         })
     }
+    
+    async findByExternalRef(tenantId: string, serviceName: string, externalRef:string){
+        return this.db.topic.findUnique({
+            where: {tenantId_serviceName_externalRef: {tenantId, serviceName, externalRef}},
+            include: {participants: true}
+        })
+    }
+
 }
 export  const topicRepository = new TopicRepository()
