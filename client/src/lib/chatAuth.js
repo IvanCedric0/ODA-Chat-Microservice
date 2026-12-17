@@ -1,30 +1,3 @@
-import { normalizeParticipants } from './participantDisplay.js';
-
-export const getTokenExpiryMs = (token) => {
-  if (typeof token !== 'string') return null;
-
-  try {
-    const payloadSegment = token.split('.')[1];
-    if (!payloadSegment) return null;
-
-    const base64 = payloadSegment
-      .replace(/-/g, '+')
-      .replace(/_/g, '/')
-      .padEnd(Math.ceil(payloadSegment.length / 4) * 4, '=');
-    const payload = JSON.parse(globalThis.atob(base64));
-    return Number.isFinite(payload.exp) ? payload.exp * 1000 : null;
-  } catch {
-    return null;
-  }
-};
-
-export const isAuthenticationSocketError = (error) => {
-  if (typeof error?.message !== 'string') return false;
-
-  const message = error.message.toLowerCase();
-  return message.includes('invalid token') || message.includes('missing token');
-};
-
 export const parseAllowedParentOrigins = (value) => {
   if (!value?.trim()) return [];
 
@@ -99,15 +72,4 @@ export const getTrustedOnlineUsers = (event, allowedOrigins, parentWindow) => {
     users.set(id, { id: id, name: user.name.trim() });
   }
   return Array.from(users.values());
-};
-
-export const getTrustedParticipants = (event, allowedOrigins, parentWindow) => {
-  if (
-    !isTrustedParentMessage(event, allowedOrigins, parentWindow)
-    || event.data.type !== 'SET_PARTICIPANTS'
-  ) {
-    return null;
-  }
-
-  return normalizeParticipants(event.data.participants);
 };

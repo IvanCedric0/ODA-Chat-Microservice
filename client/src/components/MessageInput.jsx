@@ -1,75 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Reply, Send, Smile, X } from 'lucide-react';
-import { insertEmojiAtCursor } from '../lib/messageInput';
-
-const EMOJIS = [
-  '😀', '😂', '😍', '🥰', '😎', '🤔', '😮', '😢', '😡', '🥳',
-  '👍', '👎', '👏', '🙏', '💪', '🔥', '❤️', '💯', '🎉', '✨',
-  '✅', '❌', '⭐', '🌈', '💡', '🎁', '🍕', '☕', '🚀', '👋',
-];
+import { Reply, Send, X } from 'lucide-react';
 
 const MessageInput = ({ onSendMessage, disabled, replyTarget, onCancelReply }) => {
   const [message, setMessage] = useState('');
   const [sendError, setSendError] = useState('');
   const [isSending, setIsSending] = useState(false);
-  const [isEmojiPickerOpen, setIsEmojiPickerOpen] = useState(false);
   const inputRef = useRef(null);
-  const emojiPickerRef = useRef(null);
 
   useEffect(() => {
     if (!replyTarget) return;
     inputRef.current?.focus();
   }, [replyTarget]);
 
-  useEffect(() => {
-    if (!isEmojiPickerOpen) return undefined;
-
-    const closePicker = (event) => {
-      if (
-        event.type === 'keydown'
-        && event.key === 'Escape'
-      ) {
-        setIsEmojiPickerOpen(false);
-      } else if (
-        event.type === 'pointerdown'
-        && !emojiPickerRef.current?.contains(event.target)
-      ) {
-        setIsEmojiPickerOpen(false);
-      }
-    };
-
-    document.addEventListener('keydown', closePicker);
-    document.addEventListener('pointerdown', closePicker);
-    return () => {
-      document.removeEventListener('keydown', closePicker);
-      document.removeEventListener('pointerdown', closePicker);
-    };
-  }, [isEmojiPickerOpen]);
-
   const cancelReply = () => {
     onCancelReply();
     inputRef.current?.focus();
-  };
-
-  const insertEmoji = (emoji) => {
-    const input = inputRef.current;
-    const selectionStart = input?.selectionStart ?? message.length;
-    const selectionEnd = input?.selectionEnd ?? message.length;
-    const result = insertEmojiAtCursor({
-      message,
-      emoji,
-      selectionStart,
-      selectionEnd,
-    });
-
-    setMessage(result.message);
-    setIsEmojiPickerOpen(false);
-    setSendError('');
-
-    window.requestAnimationFrame(() => {
-      inputRef.current?.focus();
-      inputRef.current?.setSelectionRange(result.cursorPosition, result.cursorPosition);
-    });
   };
 
   const handleSubmit = async (e) => {
@@ -115,17 +60,6 @@ const MessageInput = ({ onSendMessage, disabled, replyTarget, onCancelReply }) =
           </div>
         )}
         <div className={`input-container${message ? ' input-container-has-message' : ''}`}>
-          <button
-            type="button"
-            className="emoji-toggle"
-            onClick={() => setIsEmojiPickerOpen((isOpen) => !isOpen)}
-            disabled={disabled || isSending}
-            aria-label="Ajouter un emoji"
-            aria-expanded={isEmojiPickerOpen}
-            aria-controls="emoji-picker"
-          >
-            <Smile size={20} strokeWidth={2.2} aria-hidden="true" />
-          </button>
           <input
             ref={inputRef}
             type="text"
@@ -151,26 +85,6 @@ const MessageInput = ({ onSendMessage, disabled, replyTarget, onCancelReply }) =
           </button>
         </div>
       </div>
-      {isEmojiPickerOpen && (
-        <div
-          id="emoji-picker"
-          ref={emojiPickerRef}
-          className="emoji-picker"
-          role="dialog"
-          aria-label="Choisir un emoji"
-        >
-          {EMOJIS.map((emoji) => (
-            <button
-              type="button"
-              key={emoji}
-              onClick={() => insertEmoji(emoji)}
-              aria-label={`Ajouter ${emoji}`}
-            >
-              {emoji}
-            </button>
-          ))}
-        </div>
-      )}
       {sendError && <p id="send-error" className="send-error" role="alert">{sendError}</p>}
     </form>
   );

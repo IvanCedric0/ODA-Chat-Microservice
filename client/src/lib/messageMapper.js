@@ -12,5 +12,4 @@ export const mapMessageDTO = (message) => ({
       isDeleted: message.replyTo.isDeleted,
     }
     : null,
-  ...(typeof message.senderName === 'string' ? { senderName: message.senderName } : {}),
 });
