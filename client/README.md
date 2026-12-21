@@ -1,5 +1,11 @@
 # React + Vite
 
+## Backoffice de démonstration
+
+Lancez le frontend avec `npm run dev`, puis ouvrez `/embed/?view=backoffice` pour afficher le backoffice. Sans `view=backoffice`, l’application continue d’afficher le widget de chat.
+
+Les données et les actions du backoffice sont locales à la page : aucune API d’administration n’est encore disponible et aucun changement n’est persisté.
+
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
 Currently, two official plugins are available:
