@@ -35,6 +35,7 @@ Accord sur les modalités de lancement du widget embarqué et d'appel au service
   - `DELETE /api/chat/api/v1/topics/:topicId/participants/:userId`
 - **REST Utilisateur (`Authorization: Bearer <jwt>`) :**
   - `GET /api/chat/api/v1/topics/:topicId/messages?limit=50&beforeId=...`
+  - `GET /api/chat/api/v1/topics?serviceName=...`
   - `DELETE /api/chat/api/v1/messages/:messageId`
 - **Socket.io :** path `/api/chat/socket.io` (auth `{ token }` dans `handshake.auth`).
 - **Swagger UI :** `http://localhost/api/chat/docs` (ou `http://localhost:3000/docs` en solo).

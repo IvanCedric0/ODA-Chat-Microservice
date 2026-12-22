@@ -5,12 +5,7 @@ export interface MessageReplyDTO {
     isDeleted: boolean;
 }
 
-export interface TopicSummaryDTO {
-    id: number;
-    tenantId: string;
-    serviceName: string;
-    title: string;
-    externalRef?: string | null;
+export interface TopicSummaryDTO extends TopicDTO{
     participants: {userId: string, displayName?: string | null}[];
     lastMessage?: MessageDTO | null;
 }

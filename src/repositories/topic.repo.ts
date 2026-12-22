@@ -26,6 +26,29 @@ export class TopicRepository {
             })
         }
 
+        async findTopicsForUser(userId: string, tenantId: string, serviceName?: string){
+            return this.db.topic.findMany({
+                where: serviceName ? {tenantId, participants: {some: {userId}}, serviceName} : {tenantId, participants: {some: {userId}}},
+                include: {
+                    participants: true,
+                    messages: {
+                        orderBy: {id: 'desc'},
+                        take: 1,
+                        include: {
+                            replyToMessage: {
+                                select: {
+                                    id: true,
+                                    senderId: true,
+                                    content: true,
+                                    isDeleted: true
+                                }
+                            }
+                        }
+                    }
+                },
+            })
+        }
+
         async findTopicById(id: number, tenantId?: string) {
             return this.db.topic.findFirst({
                 where: tenantId ? { id, tenantId } : { id }

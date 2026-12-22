@@ -1,8 +1,8 @@
-import type { CreateTopicInput, TopicDTO, TopicParticipantInput } from "../../shared/contracts.js";
+import type { CreateTopicInput, TopicDTO, TopicParticipantInput, TopicSummaryDTO } from "../../shared/contracts.js";
 import { Prisma, type Topic, type TopicParticipant } from "../generated/prisma/client.js";
 import { TopicRepository, topicRepository } from "../repositories/topic.repo.js";
 import { isUuid } from "./auth.service.js";
-import { toTopicDTO } from "./mapper.js";
+import { toTopicDTO, toTopicSummaryDTO } from "./mapper.js";
 
 export class TopicService {
     public onParticipantRemoved?: ((topicId: number, userId: string) => Promise<void> | void) | undefined;
@@ -105,6 +105,29 @@ export class TopicService {
             }
         }
 
+    }
+
+    async getUserTopics(userId: string, tenantId: string, serviceName?: string, displayName?: string): Promise<TopicSummaryDTO[]> {
+        const normalizedUserId = userId.toLowerCase()
+        const normalizedTenantId = tenantId.toLowerCase()
+        const normalizedServiceName = serviceName?.trim().toLowerCase() || undefined
+
+        const nextDisplayName = typeof displayName === 'string' ? displayName.trim() : '';
+        if (nextDisplayName){
+           await this.repo.updateParticipantDisplayName(normalizedUserId, nextDisplayName) 
+        }
+
+        const topics = (await this.repo.findTopicsForUser(normalizedUserId, normalizedTenantId, normalizedServiceName))
+        
+        const getActivityTime = (topic: (typeof topics)[number]) => 
+            (topic.messages[0]?.createdAt ?? topic.createdAt).getTime()
+        
+        topics.sort((a, b) => {
+            const diff = getActivityTime(b) - getActivityTime(a)
+            return diff !== 0 ? diff: b.id - a.id
+        })
+
+        return topics.map((topic) => toTopicSummaryDTO(topic))
     }
     
     async getTopicById(topicId: number, userId: string, tenantId?: string): Promise<TopicDTO> {

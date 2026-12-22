@@ -1,10 +1,12 @@
 import type{ Topic, TopicParticipant, Message } from "../generated/prisma/client.js";
-import type { TopicDTO, MessageDTO } from "../../shared/contracts.js";
+import type { TopicDTO, MessageDTO, TopicSummaryDTO } from "../../shared/contracts.js";
 
 type TopicWithParticipants = Topic & {participants: TopicParticipant[]}
 type MessageWithReply = Message & {
     replyToMessage: Pick<Message, "id" | "senderId" | "content" | "isDeleted"> | null;
 }
+
+type TopicWithLastMessage = TopicWithParticipants & {messages: MessageWithReply[]}
 
 export function toTopicDTO(topic: TopicWithParticipants): TopicDTO {
     return {
@@ -14,6 +16,18 @@ export function toTopicDTO(topic: TopicWithParticipants): TopicDTO {
         title: topic.title,
         externalRef: topic.externalRef ?? null,
         participants: topic.participants.map((p) => ({userId: p.userId, displayName: p.displayName ?? null})) ?? []
+    }
+}
+
+export function toTopicSummaryDTO(topic: TopicWithLastMessage) : TopicSummaryDTO {
+    return {
+        id: topic.id,
+        tenantId: topic.tenantId,
+        serviceName: topic.serviceName,
+        title: topic.title,
+        externalRef: topic.externalRef ?? null,
+        participants: topic.participants.map((p) => ({userId: p.userId, displayName: p.displayName ?? null})) ?? [],
+        lastMessage: topic.messages[0] ? toMessageDTO(topic.messages[0]) : null
     }
 }
 
