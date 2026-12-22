@@ -28,7 +28,7 @@ export class TopicRepository {
 
         async findTopicsForUser(userId: string, tenantId: string, serviceName?: string){
             return this.db.topic.findMany({
-                where: serviceName ? {tenantId, participants: {some: {userId}}, serviceName} : {tenantId, participants: {some: {userId}}},
+                where: serviceName ? {tenantId, participants: {some: {userId}}, serviceName: {equals: serviceName, mode: 'insensitive'}} : {tenantId, participants: {some: {userId}}},
                 include: {
                     participants: true,
                     messages: {

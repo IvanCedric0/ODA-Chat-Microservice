@@ -809,6 +809,31 @@ describe('Étape 5 : Tests d\'Intégration API REST & Socket.io', () => {
         assert.ok(filtered.some((t) => t.id === topicOlder.id));
         assert.ok(filtered.every((t) => t.serviceName === 'tasks'));
 
+        // Salon existant stocké avec casse mixte ("LegacyTasks") -> retrouvé par ?serviceName=legacytasks et ?serviceName=LegacyTasks
+        const legacyMixedCase = await prisma.topic.create({
+          data: {
+            tenantId: TENANT_A,
+            serviceName: 'LegacyTasks',
+            title: 'Salon Legacy Casse Mixte',
+            participants: { create: [{ userId: USER_102 }] },
+          },
+        });
+        cleanupTopicIds.push(legacyMixedCase.id);
+
+        for (const queryValue of ['legacytasks', 'LegacyTasks', 'LEGACYTASKS']) {
+          const legacyRes = await serverContext.fastify.inject({
+            method: 'GET',
+            url: `/api/v1/topics?serviceName=${queryValue}`,
+            headers: { authorization: `Bearer ${bobToken}` },
+          });
+          assert.strictEqual(legacyRes.statusCode, 200);
+          const legacyList = legacyRes.json() as TopicSummaryDTO[];
+          assert.ok(
+            legacyList.some((t) => t.id === legacyMixedCase.id),
+            `Doit retrouver le salon LegacyTasks avec ?serviceName=${queryValue}`,
+          );
+        }
+
         // Soft-delete du dernier message -> le preview ne doit plus exposer le contenu supprimé
         const delRes = await serverContext.fastify.inject({
           method: 'DELETE',
