@@ -22,6 +22,7 @@ import type {
   MessageDTO,
   ServerToClientEvents,
   TopicDTO,
+  TopicSummaryDTO,
 } from '../../shared/contracts.js';
 
 type TypedClientSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
@@ -578,6 +579,274 @@ describe('Étape 5 : Tests d\'Intégration API REST & Socket.io', () => {
       prefixedSocket.emit('join_topic', { topicId: createdTopicId });
       assert.strictEqual((await joined).topicId, createdTopicId);
       prefixedSocket.disconnect();
+    });
+
+    it('v2 : POST /api/v1/topics est idempotent avec externalRef (y compris en concurrence) et valide les entrées', async () => {
+      const cleanupTopicIds: number[] = [];
+      const ref = `v2-ref-${Date.now()}`;
+      const raceRef = `v2-race-${Date.now()}`;
+
+      try {
+        // externalRef vide -> 400
+        const emptyRefRes = await serverContext.fastify.inject({
+          method: 'POST',
+          url: '/api/v1/topics',
+          headers: { 'x-service-key': env.serviceKey },
+          payload: {
+            tenantId: TENANT_A,
+            serviceName: 'tasks',
+            title: 'Empty Ref',
+            externalRef: '',
+            participants: [{ userId: USER_101 }],
+          },
+        });
+        assert.strictEqual(emptyRefRes.statusCode, 400);
+
+        // 1ère création -> 201
+        const firstRes = await serverContext.fastify.inject({
+          method: 'POST',
+          url: '/api/v1/topics',
+          headers: { 'x-service-key': env.serviceKey },
+          payload: {
+            tenantId: TENANT_A,
+            serviceName: 'Tasks',
+            title: 'Task Idempotent',
+            externalRef: ref,
+            participants: [{ userId: USER_101, displayName: 'Alice' }],
+          },
+        });
+        assert.strictEqual(firstRes.statusCode, 201);
+        const firstTopic = firstRes.json() as TopicDTO;
+        cleanupTopicIds.push(firstTopic.id);
+        assert.strictEqual(firstTopic.externalRef, ref);
+        assert.strictEqual(firstTopic.serviceName, 'tasks');
+
+        // 2ème appel avec même externalRef + nouveau participant USER_102 -> 200, même ID, participants fusionnés
+        const secondRes = await serverContext.fastify.inject({
+          method: 'POST',
+          url: '/api/v1/topics',
+          headers: { 'x-service-key': env.serviceKey },
+          payload: {
+            tenantId: TENANT_A,
+            serviceName: 'tasks',
+            title: 'Task Idempotent',
+            externalRef: ref,
+            participants: [{ userId: USER_101 }, { userId: USER_102, displayName: 'Bob' }],
+          },
+        });
+        assert.strictEqual(secondRes.statusCode, 200);
+        const secondTopic = secondRes.json() as TopicDTO;
+        assert.strictEqual(secondTopic.id, firstTopic.id);
+        assert.deepStrictEqual(
+          (secondTopic.participants ?? []).map((p) => p.userId).sort(),
+          [USER_101, USER_102].sort(),
+        );
+
+        // 5 requêtes simultanées avec le même externalRef -> 1 seul salon en base, aucun 500
+        const concurrent = await Promise.all(
+          Array.from({ length: 5 }, () =>
+            serverContext.fastify.inject({
+              method: 'POST',
+              url: '/api/v1/topics',
+              headers: { 'x-service-key': env.serviceKey },
+              payload: {
+                tenantId: TENANT_A,
+                serviceName: 'tasks',
+                title: 'Concurrent Task',
+                externalRef: raceRef,
+                participants: [{ userId: USER_101 }, { userId: USER_102 }],
+              },
+            }),
+          ),
+        );
+        for (const res of concurrent) {
+          assert.ok(res.statusCode === 200 || res.statusCode === 201, `Unexpected status ${res.statusCode}: ${res.body}`);
+        }
+        const uniqueIds = new Set(concurrent.map((r) => (r.json() as TopicDTO).id));
+        assert.strictEqual(uniqueIds.size, 1, 'Les requêtes concurrentes doivent retourner le même salon');
+        const raceTopicId = [...uniqueIds][0]!;
+        cleanupTopicIds.push(raceTopicId);
+
+        const countInDb = await prisma.topic.count({
+          where: { tenantId: TENANT_A, serviceName: 'tasks', externalRef: raceRef },
+        });
+        assert.strictEqual(countInDb, 1);
+
+        // Ajout de participant avec displayName via POST /:topicId/participants
+        const addRes = await serverContext.fastify.inject({
+          method: 'POST',
+          url: `/api/v1/topics/${firstTopic.id}/participants`,
+          headers: { 'x-service-key': env.serviceKey },
+          payload: {
+            participants: [{ userId: USER_999, displayName: 'Charlie' }],
+          },
+        });
+        assert.strictEqual(addRes.statusCode, 200);
+        const addedTopic = addRes.json() as TopicDTO;
+        assert.strictEqual(
+          addedTopic.participants?.find((p) => p.userId === USER_999)?.displayName,
+          'Charlie',
+        );
+      } finally {
+        if (cleanupTopicIds.length > 0) {
+          await prisma.topic.deleteMany({ where: { id: { in: cleanupTopicIds } } });
+        }
+      }
+    });
+
+    it('v2 : GET /api/v1/topics vérifie auth, isolation tenant/membre, filtre serviceName, senderName, auto-hydratation et masquage soft-delete', async () => {
+      const cleanupTopicIds: number[] = [];
+      try {
+        // 401 sans JWT
+        const noAuth = await serverContext.fastify.inject({ method: 'GET', url: '/api/v1/topics' });
+        assert.strictEqual(noAuth.statusCode, 401);
+
+        // 401 avec x-service-key seul (doit exiger Bearer JWT)
+        const serviceKeyOnly = await serverContext.fastify.inject({
+          method: 'GET',
+          url: '/api/v1/topics',
+          headers: { 'x-service-key': env.serviceKey },
+        });
+        assert.strictEqual(serviceKeyOnly.statusCode, 401);
+
+        // 403 pour compte VISITOR
+        const visitorRes = await serverContext.fastify.inject({
+          method: 'GET',
+          url: '/api/v1/topics',
+          headers: { authorization: `Bearer ${await signTestJwt(VISITOR_USER, TENANT_A, { membership: 'VISITOR' })}` },
+        });
+        assert.strictEqual(visitorRes.statusCode, 403);
+
+        // 400 si serviceName vide
+        const emptyService = await serverContext.fastify.inject({
+          method: 'GET',
+          url: '/api/v1/topics?serviceName=',
+          headers: { authorization: `Bearer ${await signTestJwt(USER_101, TENANT_A)}` },
+        });
+        assert.strictEqual(emptyService.statusCode, 400);
+
+        // Créer 2 salons dans TENANT_A (tasks + evaluation) et 1 salon dans TENANT_B
+        const createOne = async (payload: Record<string, unknown>) => {
+          const res = await serverContext.fastify.inject({
+            method: 'POST',
+            url: '/api/v1/topics',
+            headers: { 'x-service-key': env.serviceKey },
+            payload,
+          });
+          assert.strictEqual(res.statusCode, 201);
+          const topic = res.json() as TopicDTO;
+          cleanupTopicIds.push(topic.id);
+          return topic;
+        };
+
+        const topicOlder = await createOne({
+          tenantId: TENANT_A,
+          serviceName: 'tasks',
+          title: 'Inbox Older',
+          participants: [{ userId: USER_101 }, { userId: USER_102 }],
+        });
+        const topicNewer = await createOne({
+          tenantId: TENANT_A,
+          serviceName: 'evaluation',
+          title: 'Inbox Newer',
+          participants: [{ userId: USER_101 }, { userId: USER_102 }],
+        });
+        const topicOtherTenant = await createOne({
+          tenantId: TENANT_B,
+          serviceName: 'tasks',
+          title: 'Secret Tenant B',
+          participants: [{ userId: USER_101 }],
+        });
+
+        // USER_101 (avec claim JWT name='Alice Live') envoie un message via Socket.io dans topicOlder
+        const aliceToken = await signTestJwt(USER_101, TENANT_A, { name: 'Alice Live' });
+        const bobToken = await signTestJwt(USER_102, TENANT_A, { name: 'Bob Live' });
+
+        const aliceSocket = await connectSocket(baseUrl, aliceToken);
+        activeSockets.push(aliceSocket);
+        const joinedPromise = waitForEvent<{ topicId: number; history: MessageDTO[] }>(aliceSocket, 'room_joined');
+        aliceSocket.emit('join_topic', { topicId: topicOlder.id });
+        await joinedPromise;
+
+        const msgPromise = waitForEvent<MessageDTO>(aliceSocket, 'new_message');
+        aliceSocket.emit('send_message', { topicId: topicOlder.id, content: 'Hello from Alice' });
+        const sentMsg = await msgPromise;
+        assert.strictEqual(sentMsg.senderName, 'Alice Live');
+        aliceSocket.disconnect();
+
+        // USER_102 appelle GET /api/v1/topics -> topicOlder passe avant topicNewer, lastMessage a senderName, Bob est auto-hydraté, topicOtherTenant est exclu
+        const bobInboxRes = await serverContext.fastify.inject({
+          method: 'GET',
+          url: '/api/v1/topics',
+          headers: { authorization: `Bearer ${bobToken}` },
+        });
+        assert.strictEqual(bobInboxRes.statusCode, 200);
+        const bobInbox = bobInboxRes.json() as TopicSummaryDTO[];
+        const inboxIds = bobInbox.map((t) => t.id);
+
+        assert.ok(!inboxIds.includes(topicOtherTenant.id), 'Ne doit jamais fuiter un autre tenant');
+        const olderIdx = inboxIds.indexOf(topicOlder.id);
+        const newerIdx = inboxIds.indexOf(topicNewer.id);
+        assert.ok(olderIdx !== -1 && newerIdx !== -1);
+        assert.ok(olderIdx < newerIdx, 'Le salon ayant reçu un message récent doit passer devant');
+
+        const olderSummary = bobInbox[olderIdx]!;
+        assert.strictEqual(olderSummary.lastMessage?.content, 'Hello from Alice');
+        assert.strictEqual(olderSummary.lastMessage?.senderName, 'Alice Live');
+        assert.strictEqual(
+          olderSummary.participants.find((p) => p.userId === USER_102)?.displayName,
+          'Bob Live',
+        );
+
+        // Filtre ?serviceName=TASKS (insensible à la casse)
+        const filteredRes = await serverContext.fastify.inject({
+          method: 'GET',
+          url: '/api/v1/topics?serviceName=TASKS',
+          headers: { authorization: `Bearer ${bobToken}` },
+        });
+        assert.strictEqual(filteredRes.statusCode, 200);
+        const filtered = filteredRes.json() as TopicSummaryDTO[];
+        assert.ok(filtered.some((t) => t.id === topicOlder.id));
+        assert.ok(filtered.every((t) => t.serviceName === 'tasks'));
+
+        // Soft-delete du dernier message -> le preview ne doit plus exposer le contenu supprimé
+        const delRes = await serverContext.fastify.inject({
+          method: 'DELETE',
+          url: `/api/v1/messages/${sentMsg.id}`,
+          headers: { authorization: `Bearer ${aliceToken}` },
+        });
+        assert.strictEqual(delRes.statusCode, 200);
+
+        const afterDelRes = await serverContext.fastify.inject({
+          method: 'GET',
+          url: '/api/v1/topics?serviceName=tasks',
+          headers: { authorization: `Bearer ${bobToken}` },
+        });
+        const afterDelSummary = (afterDelRes.json() as TopicSummaryDTO[]).find((t) => t.id === topicOlder.id);
+        assert.strictEqual(afterDelSummary?.lastMessage?.isDeleted, true);
+        assert.strictEqual(afterDelSummary?.lastMessage?.content, '');
+
+        // Retrait d'Alice -> son message conserve senderName dans GET /messages
+        const removeAlice = await serverContext.fastify.inject({
+          method: 'DELETE',
+          url: `/api/v1/topics/${topicOlder.id}/participants/${USER_101}`,
+          headers: { 'x-service-key': env.serviceKey },
+        });
+        assert.strictEqual(removeAlice.statusCode, 200);
+
+        const historyRes = await serverContext.fastify.inject({
+          method: 'GET',
+          url: `/api/v1/topics/${topicOlder.id}/messages`,
+          headers: { authorization: `Bearer ${bobToken}` },
+        });
+        assert.strictEqual(historyRes.statusCode, 200);
+        const historyMsgs = historyRes.json() as MessageDTO[];
+        assert.strictEqual(historyMsgs[0]?.senderName, 'Alice Live');
+      } finally {
+        if (cleanupTopicIds.length > 0) {
+          await prisma.topic.deleteMany({ where: { id: { in: cleanupTopicIds } } });
+        }
+      }
     });
 
     it('buildServer doit restaurer les révocations actives depuis PostgreSQL après redémarrage', async () => {

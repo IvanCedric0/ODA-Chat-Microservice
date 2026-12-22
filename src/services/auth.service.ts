@@ -250,9 +250,9 @@ function extractIdentityUser(payload: Record<string, unknown>): AuthenticatedUse
     let displayName: string | undefined
     
     if(typeof payload.name === 'string' && payload.name.trim().length > 0) {
-        displayName = payload.name
+        displayName = payload.name.trim()
     } else if(typeof payload.email === 'string' && payload.email.trim().length > 0) {
-        displayName = payload.email
+        displayName = payload.email.trim()
     }
 
     if (

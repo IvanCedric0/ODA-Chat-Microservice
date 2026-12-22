@@ -38,7 +38,7 @@ export class MessageService {
        
         const nextDisplayName = typeof displayName === 'string' ? displayName.trim() : '';
         if (nextDisplayName && nextDisplayName !== user?.displayName){
-           await this.topicRepo.updateParticipantDisplayName(userId, nextDisplayName) 
+           await this.topicRepo.updateParticipantDisplayName(userId.toLowerCase(), nextDisplayName) 
         }
 
         const messages = await this.messageRepo.findMessagesByTopic({
