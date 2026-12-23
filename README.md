@@ -11,7 +11,7 @@ Micro-service de messagerie instantanée temps réel multi-tenant pour **ODC Cam
 ## 1. Identité, Sécurité & Isolation Multi-tenant
 
 - **Validation JWT stateless (`RS256` + JWKS) :** Les tokens utilisateur émis par `identity` sont vérifiés localement via `JWT_JWKS_URL` (`iss`, `aud`, `alg: RS256`, `typ: at+jwt`, `token_use: access`). Un fallback `HS256` (`JWT_SECRET`) existe uniquement hors production lorsque `JWT_JWKS_URL` est absent.
-- **Identifiants UUID :** `userId` (`sub`), `senderId`, `participantIds` et `tenantId` (`tid`) sont tous des **UUID v4** (`string`).
+- **Identifiants UUID :** `userId` (`sub`), `senderId` et `tenantId` (`tid`) sont tous des **UUID v4** (`string`).
 - **Règles d'accès :**
   - Les tokens machine (`client_credentials` où `sub === client_id`) sont refusés sur les routes/sockets utilisateur (`401`).
   - Les comptes non validés (`membership === "VISITOR"`, hors super-admin `pfa: true`) sont refusés (`403` en HTTP, `Forbidden: VISITOR account` sur Socket.io).
@@ -51,23 +51,25 @@ x-service-key: <SERVICE_API_KEY>
   "tenantId": "11111111-1111-4111-8111-111111111111",
   "serviceName": "tasks",
   "title": "Projet Sprint 1",
-  "participantIds": [
-    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+  "externalRef": "sprint-1",
+  "participants": [
+    { "userId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "displayName": "Alice" },
+    { "userId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" }
   ]
 }
 ```
 
-**Réponse `201 Created` (`TopicDTO`) :**
+**Réponse `201 Created` (ou `200 OK` si `externalRef` existe déjà — `TopicDTO`) :**
 ```json
 {
   "id": 42,
   "tenantId": "11111111-1111-4111-8111-111111111111",
   "serviceName": "tasks",
   "title": "Projet Sprint 1",
-  "participantIds": [
-    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+  "externalRef": "sprint-1",
+  "participants": [
+    { "userId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "displayName": "Alice" },
+    { "userId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "displayName": null }
   ]
 }
 ```
@@ -83,7 +85,9 @@ En-tête requis : `x-service-key` (en-tête optionnel `X-Tenant-Id` pour scopage
   x-service-key: <SERVICE_API_KEY>
 
   {
-    "userIds": ["cccccccc-cccc-4ccc-8ccc-cccccccccccc"]
+    "participants": [
+      { "userId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "displayName": "Charlie" }
+    ]
   }
   ```
 - **Retirer un membre** (expulse aussi immédiatement son socket du salon avec `REMOVED_FROM_TOPIC`) :
@@ -178,8 +182,9 @@ socket.emit('delete_message', { topicId: 42, messageId: 10 });
 | Méthode | Route | Auth | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | Public | État du serveur et ping PostgreSQL (`/api/chat/health` + `/health`) |
-| `POST` | `/api/v1/topics` | `x-service-key` | Crée un salon (`tenantId`, `serviceName`, `title`, `participantIds`) |
-| `POST` | `/api/v1/topics/:topicId/participants` | `x-service-key` | Ajoute des participants (`userIds`) |
+| `POST` | `/api/v1/topics` | `x-service-key` | Crée (ou retrouve via `externalRef`) un salon (`tenantId`, `serviceName`, `title`, `participants`) |
+| `GET` | `/api/v1/topics` | `Bearer <jwt>` | Liste les salons de l'utilisateur connecté (filtre optionnel `?serviceName=`) |
+| `POST` | `/api/v1/topics/:topicId/participants` | `x-service-key` | Ajoute des participants (`participants: [{ userId, displayName? }]`) |
 | `DELETE` | `/api/v1/topics/:topicId/participants/:userId` | `x-service-key` | Retire un participant et l'expulse du salon Socket.io |
 | `GET` | `/api/v1/topics/:topicId/messages` | `Bearer <jwt>` | Historique paginé (`limit` 1..100, `beforeId`) |
 | `DELETE` | `/api/v1/messages/:messageId` | `Bearer <jwt>` | Suppression logique (auteur uniquement) + broadcast `message_deleted` |
