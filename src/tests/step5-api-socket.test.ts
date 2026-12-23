@@ -641,6 +641,48 @@ describe('Étape 5 : Tests d\'Intégration API REST & Socket.io', () => {
           (secondTopic.participants ?? []).map((p) => p.userId).sort(),
           [USER_101, USER_102].sort(),
         );
+        // Ne doit pas écraser le displayName existant d'Alice quand omis dans la requête suivante
+        assert.strictEqual(
+          secondTopic.participants?.find((p) => p.userId === USER_101)?.displayName,
+          'Alice',
+        );
+
+        // Ajout d'un participant sans displayName puis remplissage lors d'un nouvel appel sur le même externalRef
+        const fillUser = randomUUID().toLowerCase();
+        const thirdNoNameRes = await serverContext.fastify.inject({
+          method: 'POST',
+          url: '/api/v1/topics',
+          headers: { 'x-service-key': env.serviceKey },
+          payload: {
+            tenantId: TENANT_A,
+            serviceName: 'tasks',
+            title: 'Task Idempotent',
+            externalRef: ref,
+            participants: [{ userId: fillUser }],
+          },
+        });
+        assert.strictEqual(thirdNoNameRes.statusCode, 200);
+        assert.strictEqual(
+          (thirdNoNameRes.json() as TopicDTO).participants?.find((p) => p.userId === fillUser)?.displayName,
+          null,
+        );
+
+        const fourthFillNameRes = await serverContext.fastify.inject({
+          method: 'POST',
+          url: '/api/v1/topics',
+          headers: { 'x-service-key': env.serviceKey },
+          payload: {
+            tenantId: TENANT_A,
+            serviceName: 'tasks',
+            title: 'Task Idempotent',
+            externalRef: ref,
+            participants: [{ userId: USER_101, displayName: 'Should Not Overwrite' }, { userId: fillUser, displayName: 'Diana Filled' }],
+          },
+        });
+        assert.strictEqual(fourthFillNameRes.statusCode, 200);
+        const fourthTopic = fourthFillNameRes.json() as TopicDTO;
+        assert.strictEqual(fourthTopic.participants?.find((p) => p.userId === fillUser)?.displayName, 'Diana Filled');
+        assert.strictEqual(fourthTopic.participants?.find((p) => p.userId === USER_101)?.displayName, 'Alice');
 
         // 5 requêtes simultanées avec le même externalRef -> 1 seul salon en base, aucun 500
         const concurrent = await Promise.all(

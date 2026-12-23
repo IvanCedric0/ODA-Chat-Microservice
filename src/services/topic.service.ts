@@ -48,10 +48,11 @@ export class TopicService {
 
     private async mergeParticipantsAndReturn(foundTopic: Topic, participants: TopicParticipantInput[]){
         await this.repo.addParticipants(foundTopic.id, participants)
-            const updatedTopic = await this.repo.findTopicByIdWithParticipants(foundTopic.id, foundTopic.tenantId)
-            if (!updatedTopic) {
-                throw new Error('TOPIC_NOT_FOUND')
-            }
+
+        const updatedTopic = await this.repo.findTopicByIdWithParticipants(foundTopic.id, foundTopic.tenantId)
+        if (!updatedTopic) {
+            throw new Error('TOPIC_NOT_FOUND')
+        }
         return {topic: toTopicDTO(updatedTopic), created: false}
 
     }
