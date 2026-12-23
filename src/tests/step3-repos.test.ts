@@ -50,7 +50,7 @@ describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageReposit
         tenantId: TENANT_A,
         serviceName: 'forum',
         title: 'Salon Test Repositories',
-        participantIds: [USER_1, USER_2]
+        participants: [{ userId: USER_1 }, { userId: USER_2 }]
       });
 
       assert.ok(topic, 'Le topic doit être retourné');
@@ -90,31 +90,167 @@ describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageReposit
       // USER_1 et USER_2 sont membres
       const isMember1 = await topicRepository.isParticipant(createdTopicId, USER_1);
       const isMember2 = await topicRepository.isParticipant(createdTopicId, USER_2);
-      assert.strictEqual(isMember1, true, 'USER_1 doit être reconnu comme participant');
-      assert.strictEqual(isMember2, true, 'USER_2 doit être reconnu comme participant');
+      assert.strictEqual(isMember1?.userId, USER_1, 'USER_1 doit être reconnu comme participant');
+      assert.strictEqual(isMember2?.userId, USER_2, 'USER_2 doit être reconnu comme participant');
 
       // OUTSIDER_USER n'est pas membre
       const isNotMember = await topicRepository.isParticipant(createdTopicId, OUTSIDER_USER);
-      assert.strictEqual(isNotMember, false, 'Un utilisateur non inscrit doit retourner false');
+      assert.strictEqual(isNotMember, null, 'Un utilisateur non inscrit doit retourner null');
     });
 
     it('doit ajouter des participants en ignorant les doublons sans planter (addParticipants avec skipDuplicates)', async () => {
       // USER_2 est déjà dans le salon, USER_3 est nouveau
-      const result = await topicRepository.addParticipants(createdTopicId, [USER_2, USER_3]);
+      const result = await topicRepository.addParticipants(createdTopicId, [{ userId: USER_2 }, { userId: USER_3, displayName: 'User 3' }]);
 
       assert.ok(result, 'L\'opération doit réussir sans lever d\'erreur P2002');
       assert.strictEqual(result.count, 1, 'Seul 1 participant (USER_3) doit avoir été inséré');
 
       // Vérifier que USER_3 est maintenant membre
       const isMember3 = await topicRepository.isParticipant(createdTopicId, USER_3);
-      assert.strictEqual(isMember3, true, 'Le nouveau membre USER_3 doit être présent');
+      assert.strictEqual(isMember3?.userId, USER_3, 'Le nouveau membre USER_3 doit être présent');
+      assert.strictEqual(isMember3?.displayName, 'User 3');
     });
 
     it('doit supprimer un participant du salon (deleteParticipant)', async () => {
       await topicRepository.deleteParticipant(createdTopicId, USER_3);
 
       const stillMember = await topicRepository.isParticipant(createdTopicId, USER_3);
-      assert.strictEqual(stillMember, false, 'Le membre USER_3 ne doit plus être dans le salon');
+      assert.strictEqual(stillMember, null, 'Le membre USER_3 ne doit plus être dans le salon');
+    });
+
+    it('doit appliquer la contrainte unique externalRef par (tenantId, serviceName) tout en autorisant NULL et cross-tenant', async () => {
+      const ref = `task-repo-${Date.now()}`;
+      const cleanupIds: number[] = [];
+
+      try {
+        const t1 = await topicRepository.createTopicWithParticipants({
+          tenantId: TENANT_A,
+          serviceName: 'tasks',
+          title: 'Task Ref A',
+          externalRef: ref,
+          participants: [{ userId: USER_1, displayName: 'Alice' }],
+        });
+        cleanupIds.push(t1.id);
+
+        // Même (tenantId, serviceName, externalRef) -> doit violer la contrainte unique P2002
+        await assert.rejects(
+          () =>
+            topicRepository.createTopicWithParticipants({
+              tenantId: TENANT_A,
+              serviceName: 'tasks',
+              title: 'Duplicate Ref A',
+              externalRef: ref,
+              participants: [{ userId: USER_1 }],
+            }),
+          (err: any) => err?.code === 'P2002',
+        );
+
+        // Même (serviceName, externalRef) dans TENANT_B -> autorisé
+        const tB = await topicRepository.createTopicWithParticipants({
+          tenantId: TENANT_B,
+          serviceName: 'tasks',
+          title: 'Task Ref B',
+          externalRef: ref,
+          participants: [{ userId: USER_1 }],
+        });
+        cleanupIds.push(tB.id);
+
+        // Deux salons sans externalRef (NULL) dans le même (tenantId, serviceName) -> autorisés
+        const nullA = await topicRepository.createTopicWithParticipants({
+          tenantId: TENANT_A,
+          serviceName: 'tasks',
+          title: 'Adhoc 1',
+          participants: [{ userId: USER_1 }],
+        });
+        const nullB = await topicRepository.createTopicWithParticipants({
+          tenantId: TENANT_A,
+          serviceName: 'tasks',
+          title: 'Adhoc 2',
+          participants: [{ userId: USER_1 }],
+        });
+        cleanupIds.push(nullA.id, nullB.id);
+
+        const foundA = await topicRepository.findByExternalRef(TENANT_A, 'tasks', ref);
+        const foundB = await topicRepository.findByExternalRef(TENANT_B, 'tasks', ref);
+        assert.strictEqual(foundA?.id, t1.id);
+        assert.strictEqual(foundB?.id, tB.id);
+      } finally {
+        if (cleanupIds.length > 0) {
+          await prisma.topic.deleteMany({ where: { id: { in: cleanupIds } } });
+        }
+      }
+    });
+
+    it('doit lister les salons d’un utilisateur isolés par tenant/service avec dernier message et hydrater displayName', async () => {
+      const cleanupIds: number[] = [];
+      try {
+        const tTasks = await topicRepository.createTopicWithParticipants({
+          tenantId: TENANT_A,
+          serviceName: 'tasks',
+          title: 'Inbox Tasks',
+          participants: [{ userId: USER_1 }, { userId: USER_2, displayName: 'Bob Initial' }],
+        });
+        const tEval = await topicRepository.createTopicWithParticipants({
+          tenantId: TENANT_A,
+          serviceName: 'evaluation',
+          title: 'Inbox Eval',
+          participants: [{ userId: USER_1 }],
+        });
+        const tOtherTenant = await topicRepository.createTopicWithParticipants({
+          tenantId: TENANT_B,
+          serviceName: 'tasks',
+          title: 'Other Tenant',
+          participants: [{ userId: USER_1 }],
+        });
+        const tNotMember = await topicRepository.createTopicWithParticipants({
+          tenantId: TENANT_A,
+          serviceName: 'tasks',
+          title: 'Not Member',
+          participants: [{ userId: USER_2 }],
+        });
+        cleanupIds.push(tTasks.id, tEval.id, tOtherTenant.id, tNotMember.id);
+
+        const m1 = await messageRepository.createMessage({
+          topicId: tTasks.id,
+          senderId: USER_1,
+          senderName: 'Alice',
+          content: 'Premier message inbox',
+        });
+        const m2 = await messageRepository.createMessage({
+          topicId: tTasks.id,
+          senderId: USER_2,
+          senderName: 'Bob',
+          content: 'Réponse la plus récente',
+          replyToMessageId: Number(m1.id),
+        });
+
+        await topicRepository.updateParticipantDisplayName(USER_1, 'Alice Hydrated');
+
+        const allTenantA = await topicRepository.findTopicsForUser(USER_1, TENANT_A);
+        const idsAll = allTenantA.map((t) => t.id);
+        assert.ok(idsAll.includes(tTasks.id));
+        assert.ok(idsAll.includes(tEval.id));
+        assert.ok(!idsAll.includes(tOtherTenant.id), 'Ne doit pas inclure un autre tenant');
+        assert.ok(!idsAll.includes(tNotMember.id), 'Ne doit pas inclure un salon sans appartenance');
+
+        const tasksOnly = await topicRepository.findTopicsForUser(USER_1, TENANT_A, 'tasks');
+        assert.strictEqual(tasksOnly.length, 1);
+        assert.strictEqual(tasksOnly[0]?.id, tTasks.id);
+        assert.strictEqual(tasksOnly[0]?.messages.length, 1, 'Ne doit renvoyer que le dernier message');
+        assert.strictEqual(tasksOnly[0]?.messages[0]?.id, m2.id);
+        assert.strictEqual(tasksOnly[0]?.messages[0]?.replyToMessage?.id, m1.id);
+        assert.strictEqual(tasksOnly[0]?.messages[0]?.senderName, 'Bob');
+
+        // Vérifie que USER_1 a été mis à jour partout sans écraser USER_2
+        const p1 = tasksOnly[0]?.participants.find((p) => p.userId === USER_1);
+        const p2 = tasksOnly[0]?.participants.find((p) => p.userId === USER_2);
+        assert.strictEqual(p1?.displayName, 'Alice Hydrated');
+        assert.strictEqual(p2?.displayName, 'Bob Initial');
+      } finally {
+        if (cleanupIds.length > 0) {
+          await prisma.topic.deleteMany({ where: { id: { in: cleanupIds } } });
+        }
+      }
     });
   });
 
@@ -205,7 +341,7 @@ describe('Étape 3 : Tests Couche Repositories (TopicRepository & MessageReposit
         tenantId: TENANT_A,
         serviceName: 'forum',
         title: 'Salon Dédié Test Pagination',
-        participantIds: [PAGINATION_USER_1, PAGINATION_USER_2]
+        participants: [{ userId: PAGINATION_USER_1 }, { userId: PAGINATION_USER_2 }]
       });
 
       try {

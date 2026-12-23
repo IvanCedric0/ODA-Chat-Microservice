@@ -2,35 +2,8 @@ import { type FastifyPluginAsync, type RouteShorthandOptions } from "fastify";
 import type { MessageDTO } from "../../shared/contracts.js";
 import { messageService } from "../services/message.service.js";
 import { requireUserAuth } from "../hooks/auth.hooks.js";
+import { messageSchema } from "./shared-schemas.js";
 
-const replyToSchema = {
-    anyOf: [
-        {
-            type: "object",
-            properties: {
-                id: { type: "integer" },
-                senderId: { type: "string", format: "uuid" },
-                content: { type: "string" },
-                isDeleted: { type: "boolean" },
-            },
-            required: ["id", "senderId", "content", "isDeleted"],
-        },
-        { type: "null" },
-    ],
-};
-
-const messageSchema = {
-    type: "object",
-    properties: {
-        id: { type: "integer" },
-        topicId: { type: "integer" },
-        senderId: { type: "string", format: "uuid" },
-        content: { type: "string" },
-        isDeleted: { type: "boolean" },
-        createdAt: { type: "string" },
-        replyTo: replyToSchema,
-    },
-};
 
 export const messageRoutes: FastifyPluginAsync = async (fastify) => {
     fastify.addHook("preHandler", requireUserAuth);
@@ -71,10 +44,11 @@ export const messageRoutes: FastifyPluginAsync = async (fastify) => {
         const topicId = Number(req.params.topicId);
         const userId = req.userId!;
         const tenantId = req.authUser?.tenantId;
+        const displayName = req.authUser?.displayName
         const { limit = 50, beforeId } = req.query;
 
         try {
-            const messages = await messageService.getTopicMessages(topicId, userId, limit, beforeId, tenantId);
+            const messages = await messageService.getTopicMessages(topicId, userId, limit, beforeId, tenantId, displayName);
             return res.code(200).send(messages);
         } catch (err: unknown) {
             fastify.log.error(err, "Error getting messages");

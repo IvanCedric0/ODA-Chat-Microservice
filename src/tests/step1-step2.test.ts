@@ -53,13 +53,13 @@ describe('Vérification Étape 1 & 2 — Micro-service Chat', () => {
         tenantId: TEST_TENANT_ID,
         serviceName: 'forum',
         title: 'Entraide',
-        participantIds: [USER_1, USER_2]
+        participants: [{ userId: USER_1 }, { userId: USER_2 }],
       };
 
       assert.strictEqual(mockMessage.content, 'Test message');
       assert.strictEqual(mockTopic.id, 42);
       assert.strictEqual(mockTopic.tenantId, TEST_TENANT_ID);
-      assert.strictEqual(mockTopic.participantIds.length, 2);
+      assert.strictEqual(mockTopic.participants?.length, 2);
     });
 
     it('doit valider la présence des types d\'événements Socket.io', () => {

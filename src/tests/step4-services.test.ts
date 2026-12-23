@@ -20,9 +20,10 @@ import {
 import { startIdentityEventsConsumer } from '../events/identity-events.consumer.js';
 import type { ChatServer } from '../sockets/socket.handler.js';
 import { MessageService } from '../services/message.service.js';
+import { TopicService } from '../services/topic.service.js';
 import type { MessageRepository } from '../repositories/message.repo.js';
 import type { TopicRepository } from '../repositories/topic.repo.js';
-import type { Message } from '../generated/prisma/client.js';
+import { Prisma, type Message, type Topic, type TopicParticipant } from '../generated/prisma/client.js';
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111';
 const TENANT_B = '22222222-2222-4222-8222-222222222222';
@@ -79,13 +80,14 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
             serviceName: 'forum',
             title: 'Topic Test',
             createdAt: new Date(),
+            externalRef: null,
           };
         },
         isParticipant: async (topicId: number, userId: string) => {
           calls.isParticipant++;
           const topic = fakeTopics.get(topicId);
-          if (!topic) return false;
-          return topic.participants.has(userId);
+          if (!topic || !topic.participants.has(userId)) return null;
+          return { topicId, userId, joinedAt: new Date(), displayName: null };
         },
       };
 
@@ -102,6 +104,7 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
             id: BigInt(fakeMessages.size + 1),
             topicId: input.topicId,
             senderId: input.senderId,
+            senderName: null,
             content: input.content,
             isDeleted: false,
             createdAt: new Date(),
@@ -181,6 +184,7 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
           isDeleted: false,
           createdAt: new Date(),
           replyToMessageId: null,
+          senderName: null,
         });
 
         const messages = await service.getTopicMessages(1, USER_10, 50, undefined, TENANT_A);
@@ -190,6 +194,24 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
         assert.strictEqual(messages[0]?.content, 'Bienvenue dans le salon');
         assert.strictEqual(messages[0]?.senderId, USER_20);
         assert.strictEqual(typeof messages[0]?.id, 'number');
+      });
+
+      it('normalise userId en minuscules lors de l’auto-hydratation displayName dans getTopicMessages', async () => {
+        const updatedArgs: Array<{ userId: string; displayName: string }> = [];
+        const customTopicRepo: Partial<TopicRepository> = {
+          ...fakeTopicRepo,
+          updateParticipantDisplayName: async (userId: string, displayName: string) => {
+            updatedArgs.push({ userId, displayName });
+            return { count: 1 };
+          },
+        };
+        const localService = new MessageService(
+          fakeMessageRepo as MessageRepository,
+          customTopicRepo as TopicRepository,
+        );
+
+        await localService.getTopicMessages(1, USER_10.toUpperCase(), 20, undefined, TENANT_A, '  Alice Upper  ');
+        assert.deepStrictEqual(updatedArgs, [{ userId: USER_10, displayName: 'Alice Upper' }]);
       });
     });
 
@@ -248,9 +270,10 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
           isDeleted: false,
           createdAt: new Date(),
           replyToMessageId: null,
+          senderName: null,
         });
 
-        const reply = await service.postMessage(1, USER_10, 'Ma réponse', TENANT_A, 1);
+        const reply = await service.postMessage(1, USER_10, 'Ma réponse', TENANT_A, undefined, 1);
         assert.strictEqual(fakeMessages.get(reply.id)?.replyToMessageId, 1n);
         assert.deepStrictEqual(reply.replyTo, {
           id: 1,
@@ -267,11 +290,12 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
           isDeleted: false,
           createdAt: new Date(),
           replyToMessageId: null,
+          senderName: null,
         });
         const createCalls = calls.createMessage;
 
         await assert.rejects(
-          () => service.postMessage(1, USER_10, 'Référence interdite', TENANT_A, 50),
+          () => service.postMessage(1, USER_10, 'Référence interdite', TENANT_A, undefined, 50),
           /MESSAGE_NOT_FOUND/,
         );
         assert.strictEqual(calls.createMessage, createCalls);
@@ -288,6 +312,7 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
           isDeleted: false,
           createdAt: new Date(),
           replyToMessageId: null,
+          senderName: null,
         });
       });
 
@@ -425,6 +450,24 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
       assert.strictEqual(user.membership, 'ACADEMICIAN');
     });
 
+    it('extrait displayName depuis name, avec repli sur email et ignore les valeurs vides', async () => {
+      const verify = createJwtVerifier({
+        nodeEnv: 'production',
+        jwtJwksUrl: jwksUrl,
+        jwtIssuer: ISSUER,
+        jwtAudience: AUDIENCE,
+      });
+
+      const withName = await verify(await signIdentityJwt(primaryKey, { name: '  Alice Diallo  ', email: 'alice@odc.dev' }));
+      assert.strictEqual(withName?.displayName, 'Alice Diallo');
+
+      const withBlankName = await verify(await signIdentityJwt(primaryKey, { name: '   ', email: '  bob@odc.dev  ' }));
+      assert.strictEqual(withBlankName?.displayName, 'bob@odc.dev');
+
+      const withoutBoth = await verify(await signIdentityJwt(primaryKey, { name: '  ', email: '  ' }));
+      assert.strictEqual(withoutBoth?.displayName, undefined);
+    });
+
     it('rejette un mauvais issuer, une mauvaise audience, un client_credentials ou des claims non-UUID', async () => {
       const verify = createJwtVerifier({
         nodeEnv: 'production',
@@ -517,6 +560,239 @@ describe('Étape 4 : Tests Unitaires Couche Services (MessageService & AuthServi
       assert.strictEqual(await prodVerify(hsToken), null);
     });
 
+  });
+
+  describe('TopicService (v2 idempotence externalRef, participants & getUserTopics)', () => {
+    it('gère l’idempotence externalRef, la casse, la race P2002 et rejette les displayName invalides', async () => {
+      const storedTopics = new Map<number, Topic & { participants: TopicParticipant[] }>();
+      let nextId = 1;
+      let throwP2002Once = false;
+      let p2002Winner: (Topic & { participants: TopicParticipant[] }) | null = null;
+
+      const fakeRepo: Partial<TopicRepository> = {
+        createTopicWithParticipants: async (body) => {
+          if (throwP2002Once) {
+            throwP2002Once = false;
+            if (p2002Winner) storedTopics.set(p2002Winner.id, p2002Winner);
+            throw new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+              code: 'P2002',
+              clientVersion: '7.10.1',
+            });
+          }
+          const id = nextId++;
+          const topic: Topic & { participants: TopicParticipant[] } = {
+            id,
+            tenantId: body.tenantId,
+            serviceName: body.serviceName,
+            title: body.title,
+            externalRef: body.externalRef ?? null,
+            createdAt: new Date(),
+            participants: body.participants.map((p) => ({
+              topicId: id,
+              userId: p.userId,
+              displayName: p.displayName ?? null,
+              joinedAt: new Date(),
+            })),
+          };
+          storedTopics.set(id, topic);
+          return topic;
+        },
+        findByExternalRef: async (tenantId, serviceName, externalRef) => {
+          for (const t of storedTopics.values()) {
+            if (t.tenantId === tenantId && t.serviceName === serviceName && t.externalRef === externalRef) {
+              return t;
+            }
+          }
+          return null;
+        },
+        addParticipants: async (topicId, participants) => {
+          const topic = storedTopics.get(topicId);
+          if (!topic) return { count: 0 };
+          let count = 0;
+          for (const p of participants) {
+            if (!topic.participants.some((existing) => existing.userId === p.userId)) {
+              topic.participants.push({
+                topicId,
+                userId: p.userId,
+                displayName: p.displayName ?? null,
+                joinedAt: new Date(),
+              });
+              count++;
+            }
+          }
+          return { count };
+        },
+        findTopicByIdWithParticipants: async (id, tenantId) => {
+          const t = storedTopics.get(id);
+          if (!t || (tenantId && t.tenantId !== tenantId)) return null;
+          return t;
+        },
+      };
+
+      const topicSvc = new TopicService(fakeRepo as TopicRepository);
+
+      // displayName vide ou espaces -> rejeté
+      await assert.rejects(
+        () =>
+          topicSvc.createTopic({
+            tenantId: TENANT_A,
+            serviceName: 'tasks',
+            title: 'Bad Name',
+            participants: [{ userId: USER_10, displayName: '   ' }],
+          }),
+        /INVALID_DISPLAY_NAME/,
+      );
+
+      // externalRef espaces seuls -> traité comme absent (null)
+      const adhoc = await topicSvc.createTopic({
+        tenantId: TENANT_A,
+        serviceName: 'tasks',
+        title: 'Whitespace Ref',
+        externalRef: '   ',
+        participants: [{ userId: USER_10 }],
+      });
+      assert.strictEqual(adhoc.created, true);
+      assert.strictEqual(adhoc.topic.externalRef, null);
+
+      // 1ère création avec externalRef -> created: true
+      const first = await topicSvc.createTopic({
+        tenantId: TENANT_A,
+        serviceName: '  Tasks  ',
+        title: 'Task 42',
+        externalRef: '  Task-42  ',
+        participants: [{ userId: USER_10.toUpperCase(), displayName: '  Alice  ' }],
+      });
+      assert.strictEqual(first.created, true);
+      assert.strictEqual(first.topic.serviceName, 'tasks');
+      assert.strictEqual(first.topic.externalRef, 'Task-42');
+
+      // 2ème appel avec même externalRef + nouveau participant -> created: false + merge additif
+      const retry = await topicSvc.createTopic({
+        tenantId: TENANT_A,
+        serviceName: 'tasks',
+        title: 'Task 42',
+        externalRef: 'Task-42',
+        participants: [{ userId: USER_10 }, { userId: USER_20, displayName: 'Bob' }],
+      });
+      assert.strictEqual(retry.created, false);
+      assert.strictEqual(retry.topic.id, first.topic.id);
+      assert.strictEqual(retry.topic.participants?.length, 2);
+
+      // externalRef sensible à la casse ("task-42" != "Task-42")
+      const otherCase = await topicSvc.createTopic({
+        tenantId: TENANT_A,
+        serviceName: 'tasks',
+        title: 'Different case ref',
+        externalRef: 'task-42',
+        participants: [{ userId: USER_10 }],
+      });
+      assert.strictEqual(otherCase.created, true);
+      assert.notStrictEqual(otherCase.topic.id, first.topic.id);
+
+      // Simulation de race condition P2002 -> récupère le gagnant et fusionne les participants
+      const winnerId = nextId++;
+      p2002Winner = {
+        id: winnerId,
+        tenantId: TENANT_A,
+        serviceName: 'tasks',
+        title: 'Race Winner',
+        externalRef: 'race-1',
+        createdAt: new Date(),
+        participants: [{ topicId: winnerId, userId: USER_10, displayName: 'Alice', joinedAt: new Date() }],
+      };
+      throwP2002Once = true;
+
+      const raced = await topicSvc.createTopic({
+        tenantId: TENANT_A,
+        serviceName: 'tasks',
+        title: 'Race Loser',
+        externalRef: 'race-1',
+        participants: [{ userId: USER_20, displayName: 'Bob' }],
+      });
+      assert.strictEqual(raced.created, false);
+      assert.strictEqual(raced.topic.id, winnerId);
+      assert.deepStrictEqual(
+        (raced.topic.participants ?? []).map((p) => p.userId).sort(),
+        [USER_10, USER_20].sort(),
+      );
+    });
+
+    it('getUserTopics normalise serviceName, hydrate displayName et trie par dernière activité puis id desc', async () => {
+      let receivedServiceName: string | undefined;
+      let hydratedName: string | undefined;
+
+      const t1Created = new Date('2026-12-01T10:00:00.000Z');
+      const t2Created = new Date('2026-12-01T11:00:00.000Z');
+      const t3Created = new Date('2026-12-01T11:00:00.000Z');
+      const t1LastMsgAt = new Date('2026-12-01T12:00:00.000Z');
+
+      const fakeRepo: Partial<TopicRepository> = {
+        updateParticipantDisplayName: async (_userId, displayName) => {
+          hydratedName = displayName;
+          return { count: 1 };
+        },
+        findTopicsForUser: async (_userId, _tenantId, serviceName) => {
+          receivedServiceName = serviceName;
+          return [
+            {
+              id: 2,
+              tenantId: TENANT_A,
+              serviceName: 'tasks',
+              title: 'No msg tie low id',
+              externalRef: null,
+              createdAt: t2Created,
+              participants: [{ topicId: 2, userId: USER_10, displayName: 'Alice', joinedAt: t2Created }],
+              messages: [],
+            },
+            {
+              id: 1,
+              tenantId: TENANT_A,
+              serviceName: 'tasks',
+              title: 'Old topic with newest msg',
+              externalRef: 'ref-1',
+              createdAt: t1Created,
+              participants: [{ topicId: 1, userId: USER_10, displayName: 'Alice', joinedAt: t1Created }],
+              messages: [
+                {
+                  id: 99n,
+                  topicId: 1,
+                  senderId: USER_20,
+                  senderName: 'Bob',
+                  content: 'Salut !',
+                  isDeleted: false,
+                  createdAt: t1LastMsgAt,
+                  replyToMessageId: null,
+                  replyToMessage: null,
+                },
+              ],
+            },
+            {
+              id: 5,
+              tenantId: TENANT_A,
+              serviceName: 'tasks',
+              title: 'No msg tie high id',
+              externalRef: null,
+              createdAt: t3Created,
+              participants: [{ topicId: 5, userId: USER_10, displayName: 'Alice', joinedAt: t3Created }],
+              messages: [],
+            },
+          ];
+        },
+      };
+
+      const topicSvc = new TopicService(fakeRepo as TopicRepository);
+      const list = await topicSvc.getUserTopics(USER_10.toUpperCase(), TENANT_A.toUpperCase(), '  Tasks  ', '  Alice  ');
+
+      assert.strictEqual(receivedServiceName, 'tasks');
+      assert.strictEqual(hydratedName, 'Alice');
+      assert.deepStrictEqual(
+        list.map((t) => t.id),
+        [1, 5, 2],
+        'Doit trier par dernier message desc, puis createdAt desc, puis id desc',
+      );
+      assert.strictEqual(list[0]?.lastMessage?.senderName, 'Bob');
+      assert.strictEqual(list[1]?.lastMessage, null);
+    });
   });
 
   describe('IdentityEventsConsumer (RabbitMQ retry & reconnect)', () => {

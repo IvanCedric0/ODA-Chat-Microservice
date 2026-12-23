@@ -13,7 +13,7 @@ Accord sur les modalités de lancement du widget embarqué et d'appel au service
 
 ### Protocole `postMessage` du Widget
 - L'application hôte transmet le JWT utilisateur via `{ type: 'SET_AUTH_TOKEN', token }`.
-  - Ne transmettez **jamais** le JWT dans l'URL de l'iframe.
+- Ne transmettez **jamais** le JWT dans l'URL de l'iframe.
 - Le widget n'accepte les messages que depuis une origine exacte configurée dans `VITE_CHAT_PARENT_ORIGINS` et provenant de `window.parent`.
 - Le widget annonce qu'il est prêt avec `{ type: 'CHAT_READY' }`.
 - L'hôte peut envoyer le titre du salon avec `{ type: 'SET_TOPIC_INFO', topicId, title }`.
@@ -30,11 +30,12 @@ Accord sur les modalités de lancement du widget embarqué et d'appel au service
 - **Documentation Swagger :** [http://localhost:3000/docs](http://localhost:3000/docs) (pour créer des salons de test en un clic, sans avoir à demander).
 ### Endpoints & Socket.io derrière Traefik (`BASE_PATH=/api/chat`)
 - **REST Service-à-Service (`x-service-key`) :**
-  - `POST /api/chat/api/v1/topics` — body : `{ tenantId, serviceName, title, participantIds }`
-  - `POST /api/chat/api/v1/topics/:topicId/participants` — body : `{ userIds }`
+  - `POST /api/chat/api/v1/topics` — body : `{ tenantId, serviceName, title, participants, externalRef? }`
+  - `POST /api/chat/api/v1/topics/:topicId/participants` — body : `{participants: [{ userId, displayName? }]}`
   - `DELETE /api/chat/api/v1/topics/:topicId/participants/:userId`
 - **REST Utilisateur (`Authorization: Bearer <jwt>`) :**
   - `GET /api/chat/api/v1/topics/:topicId/messages?limit=50&beforeId=...`
+  - `GET /api/chat/api/v1/topics?serviceName=...`
   - `DELETE /api/chat/api/v1/messages/:messageId`
 - **Socket.io :** path `/api/chat/socket.io` (auth `{ token }` dans `handshake.auth`).
 - **Swagger UI :** `http://localhost/api/chat/docs` (ou `http://localhost:3000/docs` en solo).

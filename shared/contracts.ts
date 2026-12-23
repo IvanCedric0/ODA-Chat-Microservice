@@ -5,6 +5,16 @@ export interface MessageReplyDTO {
     isDeleted: boolean;
 }
 
+export interface TopicSummaryDTO extends TopicDTO{
+    participants: {userId: string, displayName?: string | null}[];
+    lastMessage?: MessageDTO | null;
+}
+
+export interface TopicParticipantInput {
+    userId: string;
+    displayName?: string;
+}
+
 export interface MessageDTO {
     id: number;
     topicId: number;
@@ -13,6 +23,7 @@ export interface MessageDTO {
     isDeleted: boolean;
     createdAt: string;
     replyTo: MessageReplyDTO | null;
+    senderName?: string | null;
 }
 
 export interface TopicDTO {
@@ -20,7 +31,8 @@ export interface TopicDTO {
     tenantId: string;
     serviceName: string;
     title: string;
-    participantIds: string[];
+    externalRef?: string | null;
+    participants?: {userId: string, displayName?: string | null}[];
 }
 
 export interface ClientToServerEvents {
@@ -40,13 +52,16 @@ export interface CreateTopicInput {
     tenantId: string;
     serviceName: string;
     title: string;
-    participantIds: string[];
+    externalRef?: string | undefined;
+    participants: TopicParticipantInput[];
 }
+
 export interface CreateMessageInput {
     topicId: number;
     senderId: string;
     content: string;
     replyToMessageId?: number;
+    senderName?: string;
 }
 
 export interface FindMessageQuery{
@@ -64,4 +79,5 @@ export interface AuthenticatedUser {
   perms: string[];
   membership?: string; // 'ACADEMICIAN' | 'VISITOR'
   isPlatformAdmin: boolean; // Boolean(payload.pfa)
+  displayName?: string; 
 }

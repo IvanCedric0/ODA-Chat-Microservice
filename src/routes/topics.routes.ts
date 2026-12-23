@@ -1,8 +1,9 @@
 import { type FastifyPluginAsync, type RouteShorthandOptions } from "fastify"
-import type { CreateTopicInput, TopicDTO } from "../../shared/contracts.js"
+import type { CreateTopicInput, TopicDTO, TopicSummaryDTO } from "../../shared/contracts.js"
 import { topicService } from "../services/topic.service.js"
 import { isUuid } from "../services/auth.service.js"
-import { requireServiceAuth } from "../hooks/auth.hooks.js"
+import { requireServiceAuth, requireUserAuth} from "../hooks/auth.hooks.js"
+import { messageSchema } from "./shared-schemas.js"
 
 function resolveOptionalTenantHeader(headerValue: string | string[] | undefined): string | undefined {
     if (headerValue === undefined) return undefined;
@@ -12,10 +13,21 @@ function resolveOptionalTenantHeader(headerValue: string | string[] | undefined)
     return headerValue.trim().toLowerCase();
 }
 
+const participantInputSchema = {
+    type: 'array',
+    minItems: 1,
+    items: {
+        type: 'object',
+        required: ['userId'],
+        properties: {
+            userId: { type: 'string', format: 'uuid' },
+            displayName: { type: 'string' },
+        },
+    },
+}
+
 export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
  
-    fastify.addHook('preHandler', requireServiceAuth)
-
     const topicResponseSchema = {
         type: 'object',
         properties: {
@@ -23,11 +35,16 @@ export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
             tenantId: {type: 'string', format: 'uuid'},
             serviceName: {type: 'string'},
             title: {type: 'string'},
-            participantIds: {type: 'array', items: {type: 'string', format: 'uuid'}}
+            externalRef: {type: ['string', 'null']},
+            participants: {type: 'array', items: {type: 'object', properties: {
+                userId: {type: 'string', format: 'uuid'},
+                displayName: {type: ['string', 'null']} 
+            }}}
         }
     }
 
     const createTopicOpts: RouteShorthandOptions = {
+        preHandler: requireServiceAuth,
         schema: {
             description: 'Crée un salon privé',
             tags: ['Topics'],
@@ -36,16 +53,18 @@ export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
             ],
             body: {
                 type: 'object',
-                required: ['serviceName', 'title', 'participantIds'],
+                required: ['serviceName', 'title', 'participants'],
                 properties: {
                    tenantId: {type: 'string', format: 'uuid'},
                    serviceName: {type: 'string', minLength: 1},
                    title: {type: 'string', minLength: 1},
-                   participantIds: {type: 'array', items: {type: 'string', format: 'uuid'}, minItems: 1},
+                   externalRef: {type: 'string', minLength: 1, maxLength: 128},
+                   participants: participantInputSchema
                 }
             },
             response: {
-                201: topicResponseSchema
+                201: topicResponseSchema,
+                200: topicResponseSchema
             }
         }
     }
@@ -64,18 +83,67 @@ export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
                 return res.code(400).send({ error: 'TENANT_ID_REQUIRED' })
             }
 
-            const topic = await topicService.createTopic({
+            const {topic, created} = await topicService.createTopic({
                 ...req.body,
                 tenantId,
             })
-            return res.code(201).send(topic)
+            return res.code(created ? 201 : 200).send(topic)
         } catch (err: any) {
             fastify.log.error(err, "Error creating topic")
             return res.code(400).send({error: err.message})
         }
     })
 
+    const topicSummaryResponseSchema = {
+        type: 'object',
+        properties: {
+        ...topicResponseSchema.properties,
+        lastMessage: {anyOf: [messageSchema, {type: 'null'}]}
+        }
+    }
+
+    const GetTopicsOpts: RouteShorthandOptions = {
+        preHandler: requireUserAuth,
+        schema: {
+            description: 'Retourne la liste des salons auquels un utilisateur a accès',
+            tags: ['Topics'],
+            security: [{bearerAuth: []}],
+            querystring: {
+                type: 'object',
+                properties: {
+                    serviceName: {type: 'string', minLength: 1}
+                }
+            },
+            response: {
+                200: {
+                    type: "array",
+                    items: topicSummaryResponseSchema
+                }
+            }
+        }
+    }
+
+    fastify.get<{
+        Querystring: {serviceName?: string};
+        Reply: TopicSummaryDTO[] | {error: string}
+    }>('/', GetTopicsOpts, async (req, res) => {
+       const userId = req.userId!
+       const tenantId = req.authUser?.tenantId!
+       const serviceName = req.query.serviceName 
+       const displayName = req.authUser?.displayName
+
+       try {
+            const topics = await topicService.getUserTopics(userId, tenantId, serviceName, displayName)
+            return  res.code(200).send(topics)
+       } catch (err: any) {
+            fastify.log.error(err, 'Error retrieving topics')
+            return res.code(500).send({error: 'INTERNAL_SERVER_ERROR'})
+       }
+
+    })
+
     const AddParticpantsOpts: RouteShorthandOptions = {
+        preHandler: requireServiceAuth,
         schema: {
             description: "Ajoute une liste d'identifiants à la liste des membres autorisés du salon",
             tags: ['Topics'],
@@ -91,9 +159,9 @@ export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
             },
             body: {
                 type: 'object',
-                required: ['userIds'],
+                required: ['participants'],
                 properties: {
-                    userIds: {type: 'array', items: {type: 'string', format: 'uuid'}, minItems: 1}
+                    participants: participantInputSchema
                 }
             },
             response: {
@@ -102,13 +170,13 @@ export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
         }
     }
 
-    fastify.post<{Params: {topicId: string}; Body: {userIds: string[]}; Reply: TopicDTO | {error: string}}>('/:topicId/participants', AddParticpantsOpts, async (req, res) => {
+    fastify.post<{Params: {topicId: string}; Body: {participants: {userId: string, displayName?:string }[]}; Reply: TopicDTO | {error: string}}>('/:topicId/participants', AddParticpantsOpts, async (req, res) => {
         const topicId = Number(req.params.topicId)
-        const {userIds} = req.body
+        const {participants} = req.body
 
         try {
             const tenantId = resolveOptionalTenantHeader(req.headers['x-tenant-id'])
-            const topic = await topicService.addParticipants(topicId, userIds, tenantId)
+            const topic = await topicService.addParticipants(topicId, participants, tenantId)
             return res.code(200).send(topic)
         } catch (err: any) {
             fastify.log.error(err, "Error adding participants to topic")
@@ -118,6 +186,7 @@ export const topicRoutes: FastifyPluginAsync = async (fastify, _options) => {
     })
 
     const DeleteParticpantsOpts: RouteShorthandOptions = {
+        preHandler: requireServiceAuth,
         schema: {
             description: "Supprime un participant à la liste des membres autorisés du salon",
             tags: ['Topics'],
